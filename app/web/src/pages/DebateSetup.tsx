@@ -1,0 +1,180 @@
+import { useEffect, useState } from 'react';
+import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { Text } from '@astryxdesign/core/Text';
+import { TextArea } from '@astryxdesign/core/TextArea';
+import { Button } from '@astryxdesign/core/Button';
+import { Token } from '@astryxdesign/core/Token';
+import { Divider } from '@astryxdesign/core/Divider';
+import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
+import { Banner } from '@astryxdesign/core/Banner';
+import { FileInput } from '@astryxdesign/core/FileInput';
+import { Card } from '@astryxdesign/core/Card';
+import { api, isImageFile, readFileBase64, toUploads, type Seat } from '../api';
+import { Shell } from '../components/Shell';
+import { AgentModelPicker, SeatList, labelSeats } from '../components/SeatPicker';
+import { ImageAttach, LinkImport } from '../components/Attachments';
+import { useDroppedFiles } from '../drop';
+import { useApp, usableAgents } from '../state';
+
+const ROUNDS = [2, 3, 4, 5];
+const ACCEPT = '.docx,.pdf,.pptx,.xlsx,.hwpx,.md,.txt';
+
+export function DebateSetup() {
+  const { agents, personas, go } = useApp();
+  const usable = usableAgents(agents);
+  const [topic, setTopic] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [seats, setSeats] = useState<Seat[]>([]);
+  const [rounds, setRounds] = useState(3);
+  const [order, setOrder] = useState('sequential');
+  const [moderator, setModerator] = useState<Seat | null>(null);
+  const [images, setImages] = useState<File[]>([]);
+  const [linked, setLinked] = useState<{ name: string; text: string }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  // 창에 끌어다 놓은 파일: 이미지는 화면 시안으로, 나머지는 참고자료로
+  useDroppedFiles((dropped) => {
+    const imgs = dropped.filter(isImageFile);
+    if (imgs.length) setImages((list) => [...list, ...imgs].slice(0, 6));
+    const docs = dropped.filter((f) => !isImageFile(f));
+    if (docs.length) setFiles((list) => [...list, ...docs]);
+  });
+
+  // 연결된 AI로 기본 참가자 3명을 채운다 (AI가 하나뿐이면 관점만 다르게)
+  useEffect(() => {
+    if (seats.length || !usable.length || !personas.length) return;
+    const picks = [0, 1, 2].map((i) => ({
+      agentId: usable[i % usable.length].id,
+      model: '',
+      label: usable[i % usable.length].name,
+      persona: personas[i % personas.length],
+    }));
+    setSeats(picks);
+    setModerator({ agentId: usable[0].id, model: '', label: usable[0].name, persona: null });
+  }, [usable.length, personas.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function start() {
+    setError(null);
+    try {
+      let context = '';
+      for (const f of files) {
+        const { text } = await api.parseFile(f.name, await readFileBase64(f));
+        context += `\n## ${f.name}\n${text}\n`;
+      }
+      for (const d of linked) context += `\n## ${d.name}\n${d.text}\n`;
+      const name = (id: string) => usable.find((a) => a.id === id)?.name ?? id;
+      const { id } = await api.startDebate({
+        topic,
+        context,
+        participants: labelSeats(seats, name),
+        rounds,
+        order,
+        moderator,
+        images: await toUploads(images),
+      });
+      go(`debate/${id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // 사회자 진행은 라운드 사이마다 사회자가 한 번씩 더 말하고, 지목한 참가자만 발언한다 (최대치로 셈)
+  const calls = seats.length * rounds + 1 + (order === 'moderated' ? rounds - 1 : 0);
+
+  return (
+    <Shell title="아이디어 토론" crumb="새 토론">
+      <VStack gap={8}>
+        <VStack gap={2} hAlign="center">
+          <Text as="h1" type="display-1" weight="bold" justify="center">
+            어떤 주제로 토론할까요?
+          </Text>
+          <Text color="secondary" justify="center">
+            주제와 참가자를 정하면 AI들이 라운드마다 앞사람 의견을 보고 발언합니다.
+          </Text>
+        </VStack>
+
+        {agents && !usable.length && (
+          <Banner status="warning" title="토론에 쓸 AI가 없습니다" description="AI 에이전트 화면에서 Claude, Codex, Antigravity, OpenCode 중 하나 이상을 연결하세요." />
+        )}
+
+        <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
+
+        <FileInput
+          label="참고자료"
+          isOptional
+          description="DOCX, PDF, PPTX, XLSX, HWPX, MD. 내용을 참가자 모두에게 함께 전달합니다."
+          value={files}
+          onChange={(v) => setFiles(Array.isArray(v) ? v : v ? [v] : [])}
+          accept={ACCEPT}
+          isMultiple
+          mode="dropzone"
+        />
+
+        <VStack gap={2}>
+          <LinkImport label="참고자료 링크" onImported={(doc) => setLinked((list) => [...list, doc])} />
+          {linked.length > 0 && (
+            <HStack gap={2} wrap="wrap">
+              {linked.map((d, i) => (
+                <Token key={i} label={d.name} size="md" onRemove={() => setLinked(linked.filter((_, j) => j !== i))} />
+              ))}
+            </HStack>
+          )}
+        </VStack>
+
+        <ImageAttach files={images} onChange={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
+
+        <Divider />
+
+        <SeatList seats={seats} onChange={setSeats} noun="참가자" min={2} />
+
+        <Divider />
+
+        <VStack gap={2}>
+          <Text color="secondary">{order === 'moderated' ? '최대 몇 라운드까지 진행할까요?' : '몇 라운드 진행할까요?'}</Text>
+          <HStack gap={2}>
+            {ROUNDS.map((r) => (
+              <Token key={r} label={`${r}라운드`} color={rounds === r ? 'blue' : 'default'} onClick={() => setRounds(r)} />
+            ))}
+          </HStack>
+        </VStack>
+
+        <RadioList label="발언 순서" value={order} onChange={setOrder}>
+          <RadioListItem value="sequential" label="차례대로" description="앞사람 발언을 읽고 이어서 말합니다" />
+          <RadioListItem value="parallel" label="동시에" description="라운드마다 함께 말하고, 다음 라운드에 서로 반박합니다. 더 빠릅니다" />
+          <RadioListItem
+            value="moderated"
+            label="사회자 진행"
+            description="라운드가 끝날 때마다 사회자가 쟁점을 정리하고, 다음에 누가 무엇에 답할지 정합니다. 합의되면 일찍 끝납니다"
+          />
+        </RadioList>
+
+        {moderator && (
+          <VStack gap={2}>
+            <Text>사회자</Text>
+            <AgentModelPicker seat={moderator} onChange={setModerator} labelPrefix="사회자" withPersona={false} />
+            <Text type="supporting" color="secondary">
+              {order === 'moderated'
+                ? '라운드마다 쟁점을 정리해 질문을 던지고, 끝나면 합의점, 쟁점, 추천안, 다음 할 일을 정리합니다.'
+                : '토론이 끝나면 합의점, 쟁점, 추천안, 다음 할 일을 정리합니다.'}
+            </Text>
+          </VStack>
+        )}
+
+        <Card variant="muted" padding={3}>
+          <Text type="supporting" color="secondary">
+            <strong>AI 호출 {order === 'moderated' ? `최대 ${calls}` : calls}회</strong> · 참가자 {seats.length}명 × {rounds}라운드 + 사회자 {order === 'moderated' ? `${rounds}회` : '1회'}. 구독 계정은 사용량 한도에서 차감됩니다.
+          </Text>
+        </Card>
+
+        {error && <Banner status="error" title="토론을 시작하지 못했습니다" description={error} />}
+
+        <VStack gap={2}>
+          <Button label="토론 시작" variant="primary" size="lg" width="100%" clickAction={start} isDisabled={!topic.trim() || seats.length < 2 || !moderator} />
+          <Text type="supporting" color="secondary" justify="center">
+            진행 중에도 끼어들어 방향을 바꿀 수 있습니다.
+          </Text>
+        </VStack>
+      </VStack>
+    </Shell>
+  );
+}

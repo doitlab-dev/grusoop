@@ -1,0 +1,471 @@
+// 로컬 서버(app/server)와 주고받는 데이터 형태와 호출 함수
+import { desktop } from './desktop';
+import type { ShareAccess, ShareSnapshot, ShareStatus } from './share-types';
+
+export type AgentStatus = 'ready' | 'untested' | 'login' | 'error' | 'blocked' | 'not-installed';
+
+export interface Agent {
+  id: string;
+  name: string;
+  cmd: string;
+  homepage: string | null;
+  installed: boolean;
+  runnable: boolean; // 토론·리뷰에 바로 쓸 수 있음
+  experimental: boolean; // 문서로만 확인하고 이 앱에서 직접 시험하지 않은 AI
+  readonly: 'flags' | 'none'; // none: 파일 수정·명령 실행을 막는 옵션이 문서에 없음
+  allowed: boolean; // readonly가 none인 AI를 사용자가 허용했는지
+  installable: boolean; // 앱이 대신 설치할 수 있음
+  images: boolean; // 첨부 이미지를 볼 수 있는 AI
+  writable: boolean; // CLI 채팅에서 작업 폴더 안에 파일을 만들고 고칠 수 있는 AI (쓰기 모드)
+  vendor: string | null;
+  account: string | null;
+  note: string | null;
+  status: AgentStatus;
+  lastError: string | null;
+}
+
+export interface Model {
+  id: string;
+  label: string;
+}
+
+export interface Persona {
+  id: string;
+  name: string;
+  description: string;
+}
+
+// 토론 참가자·리뷰어·사회자·수정 담당 공통
+export interface Seat {
+  agentId: string;
+  model: string;
+  label: string;
+  persona?: Persona | null;
+  key?: string;
+}
+
+export interface DebateSummary {
+  recommendation?: string;
+  rationale?: string;
+  agreements?: string[];
+  nextActions?: string[];
+  disagreements?: { issue: string; positions: Record<string, string> }[];
+  error?: string;
+}
+
+export interface ReviewItem {
+  id: string;
+  reviewer: string;
+  severity: '중요' | '보통' | '제안';
+  location: string;
+  text: string;
+  common?: boolean;
+}
+
+export interface TranscriptEntry {
+  round: number;
+  speaker: string; // 참가자 key, 'user', 또는 'moderator'(사회자 진행 방식의 라운드 정리)
+  name?: string;
+  text: string;
+  summary?: string | null; // 발언 한 줄 요약 (예전 기록에는 없다)
+  to?: string; // 사용자가 특정 참가자에게 한 질문이면 그 참가자의 key
+  reply?: boolean; // 사용자 질문에 대한 답변
+  questions?: { to: string; question: string }[]; // 사회자가 다음 라운드에 던진 질문
+  consensus?: boolean; // 사회자가 합의됐다고 보고 일찍 끝냄
+  continuation?: boolean; // 결론에 만족하지 않아 이어서 토론하자며 남긴 요청
+}
+
+// 이어서 토론하기 전의 결론 (afterRound 라운드까지의 토론으로 낸 것)
+export interface Conclusion {
+  summary: DebateSummary;
+  afterRound: number;
+  direction?: string;
+}
+
+// 첨부 이미지 (서버에 저장된 파일)
+export interface ImageRef {
+  name: string;
+  file: string;
+  mediaType: string;
+}
+
+// 보내기 전의 첨부 이미지
+export interface ImageUpload {
+  name: string;
+  base64: string;
+}
+
+// 토론 결론으로 쓴 기획서 초안 (여러 AI가 쓰면 나란히 비교)
+export interface Draft {
+  writer: Seat;
+  name?: string;
+  text?: string;
+  error?: string;
+  limited?: boolean;
+}
+
+export interface DraftSet {
+  at: string;
+  drafts: Draft[];
+}
+
+// 수정본 한 판. source: 의견을 골라 원본을 고쳤는지(items), 수정본에 단 코멘트로 고쳤는지(comments)
+export interface Version {
+  n: number;
+  source: 'items' | 'comments';
+  text: string;
+  itemIds: string[];
+  comments?: Comment[];
+  extra?: string;
+  base: number; // 고치기 전 버전 (0이면 원본)
+  editor?: Seat;
+  editors?: Seat[];
+  at: string | null;
+}
+
+// 수정본의 특정 부분(quote)에 단 요청
+export interface Comment {
+  quote: string;
+  note: string;
+}
+
+export interface Candidate {
+  editor: Seat;
+  text?: string;
+  error?: string;
+  limited?: boolean;
+}
+
+// 리뷰 요청 템플릿. personaIds는 리뷰어 순서대로 적용할 관점
+export interface Template {
+  id: string;
+  name: string;
+  request: string;
+  personaIds?: string[];
+}
+
+export interface DebateInfo {
+  id: string;
+  topic: string;
+  participants: Seat[];
+  rounds: number;
+  order: 'sequential' | 'parallel';
+  moderator: Seat;
+  status: 'running' | 'interrupted' | 'done' | 'error';
+  transcript: TranscriptEntry[];
+  summary: DebateSummary | null;
+  createdAt: string;
+  images: ImageRef[];
+  drafts: DraftSet | null;
+  conclusions: Conclusion[];
+}
+
+export interface ReviewInfo {
+  id: string;
+  title: string;
+  docName: string;
+  docText: string;
+  request: string;
+  reviewers: Seat[];
+  items: ReviewItem[];
+  versions: Version[];
+  candidates: { version: Partial<Version>; results: Candidate[] } | null;
+  status: 'reviewing' | 'interrupted' | 'selecting' | 'revising' | 'choosing' | 'done';
+  createdAt: string;
+  images: ImageRef[];
+  parts: number; // 문서를 나눠 검토한 부분 수
+  reviewerStatus: Record<string, { state: 'pending' | 'running' | 'done' | 'error'; message?: string; limited?: boolean; empty?: boolean }>;
+  reviseError: string | null;
+}
+
+export interface Usage {
+  agentId: string;
+  today: number;
+  week: number;
+  failures: number;
+  avgSeconds: number | null;
+  lastLimit: { at: string; message: string } | null;
+}
+
+export interface IntegrationStatus {
+  atlassian: { site: string; email: string } | null;
+  notion: { connected: boolean } | null;
+}
+
+// CLI 실행 기록: 실행한 명령, AI의 생각, 실행 단계(명령 실행·출력·안내·오류 출력)
+export interface CliStep {
+  kind: 'info' | 'tool' | 'output' | 'stderr' | 'error';
+  text: string;
+}
+
+export interface CliRun {
+  command: string;
+  thought: string;
+  steps: CliStep[];
+  ms?: number;
+}
+
+// 답을 쓰는 중인 CLI의 지금까지 출력
+export interface CliLive extends CliRun {
+  seat: Seat;
+  text: string;
+  writing?: boolean; // 쓰기 모드로 실행 중
+}
+
+// CLI 채팅 작업 폴더의 파일
+export interface WorkFile {
+  path: string; // 작업 폴더 기준 경로 (/로 구분)
+  size: number;
+  mtime: string;
+}
+
+// 실시간 출력 조각 (서버 runAgent의 onEvent)
+export type CliEvent =
+  | { type: 'start'; command: string }
+  | { type: 'delta' | 'replace' | 'thought'; text: string }
+  | ({ type: 'step' } & CliStep);
+
+// AI 채팅 메시지. error: 답을 받지 못한 자리 (AI에게 다시 보내는 대화에는 넣지 않는다)
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'error';
+  text: string;
+  images?: ImageRef[];
+  seat?: Seat;
+  limited?: boolean;
+  stopped?: boolean; // 사용자가 중지함 (assistant면 중지 전까지 나온 답)
+  wrote?: boolean; // 쓰기 모드로 답함 (작업 폴더의 파일을 만들거나 고쳤을 수 있다)
+  run?: CliRun;
+  at: string;
+}
+
+export interface ChatInfo {
+  id: string;
+  title: string;
+  seat: Seat; // 다음 메시지에 답할 AI
+  messages: ChatMessage[];
+  status: 'idle' | 'running';
+  createdAt: string;
+  workspace: string | null; // 작업 폴더 경로
+  mode: AgentView; // 처음에 연 방식 (화면이 이 탭으로 연다)
+}
+
+// 앱 설정: 처음 실행 안내를 마쳤는지, 새 토론·리뷰·채팅에 먼저 고를 메인 AI, CLI 채팅 작업 폴더를 만들 위치
+export interface AppSettings {
+  onboarded: boolean;
+  mainAgent: { agentId: string; model: string } | null;
+  workspaceRoot: string | null; // null이면 기본 위치(workspaceDefault)
+  workspaceDefault?: string; // 서버가 알려 주는 기본 위치 (저장하지 않는다)
+  agentView: AgentView; // 에이전트 열기 기본 방식
+  agentViews: Record<string, AgentView>; // AI별로 다르게 정한 방식
+  terminalIdleMinutes: number; // 앱 안 터미널을 이 시간(분) 동안 안 쓰면 끝낸다. 0이면 끄지 않는다
+}
+
+// 에이전트 열기 방식: 채팅 화면, 또는 각 AI의 CLI를 그대로 띄운 앱 안 터미널
+export type AgentView = 'chat' | 'terminal';
+
+// 이 AI를 새로 열 때의 방식 (AI별로 정한 것이 먼저)
+export const viewFor = (settings: AppSettings | null, agentId: string): AgentView => settings?.agentViews?.[agentId] ?? settings?.agentView ?? 'chat';
+
+// 앱 전체 알림 (토론 끝남, 의견 고를 차례, 실패 등)
+export interface Notice {
+  id: string;
+  kind: 'debate' | 'review' | 'chat';
+  title: string;
+  body: string;
+  error?: boolean;
+  at: string;
+}
+
+export interface HistoryEntry {
+  id: string;
+  kind: 'debate' | 'review' | 'chat';
+  createdAt: string;
+  title: string;
+  meta: string;
+  agents: HistoryAgent[];
+  running?: boolean;
+  interrupted?: boolean; // 앱이 꺼져 멈춘 토론·리뷰
+}
+
+export interface HistoryAgent {
+  id: string;
+  label: string;
+}
+
+export interface HistoryRecord extends HistoryEntry {
+  data: Record<string, unknown>;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `요청 실패 (${res.status})`);
+  return body as T;
+}
+
+const post = <T>(path: string, data: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(data) });
+
+export const api = {
+  agents: () => request<Agent[]>('/api/agents'),
+  models: (id: string) => request<Model[]>(`/api/agents/${id}/models`),
+  testAgent: (id: string, model: string) => post<{ ok: boolean; error?: string }>(`/api/agents/${id}/test`, { model }),
+  login: (id: string) => post<{ ok: boolean; error?: string }>(`/api/agents/${id}/login`, {}),
+  allowAgent: (id: string, allowed: boolean) => request(`/api/agents/${id}/allow`, { method: 'PUT', body: JSON.stringify({ allowed }) }),
+  install: (id: string) => post<{ ok: boolean; manual?: boolean; homepage?: string; error?: string }>(`/api/agents/${id}/install`, {}),
+  personas: () => request<Persona[]>('/api/personas'),
+  savePersonas: (list: Persona[]) => request('/api/personas', { method: 'PUT', body: JSON.stringify(list) }),
+  parseFile: (name: string, base64: string) => post<{ name: string; text: string }>('/api/files/parse', { name, base64 }),
+  startDebate: (body: unknown) => post<{ id: string }>('/api/debates', body),
+  debate: (id: string) => request<DebateInfo>(`/api/debates/${id}`),
+  review: (id: string) => request<ReviewInfo>(`/api/reviews/${id}`),
+  interject: (id: string, text: string, to: string | null = null) => post(`/api/debates/${id}/interject`, { text, to }),
+  drafts: (id: string, writers: Seat[]) => post<DraftSet>(`/api/debates/${id}/drafts`, { writers }),
+  replaceDebateSeat: (id: string, key: string, seat: Seat) => post(`/api/debates/${id}/seat`, { key, seat }),
+  continueDebate: (id: string, rounds: number, direction: string) => post(`/api/debates/${id}/continue`, { rounds, direction }),
+  templates: () => request<Template[]>('/api/templates'),
+  saveTemplates: (list: Template[]) => request('/api/templates', { method: 'PUT', body: JSON.stringify(list) }),
+  renameHistory: (id: string, title: string) => request(`/api/history/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
+  deleteHistory: (id: string) => request(`/api/history/${id}`, { method: 'DELETE' }),
+  shareStatus: (id: string) => request<ShareStatus>(`/api/shares/${id}`),
+  // 링크를 열 때(link)는 지금까지의 내용을 함께 올린다. 나만(private)으로 바꾸면 공유 서버의 내용이 지워진다.
+  setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot) =>
+    request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot }) }),
+  stopDebate: (id: string) => post(`/api/debates/${id}/stop`, {}),
+  resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
+  resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
+  startReview: (body: unknown) => post<{ id: string }>('/api/reviews', body),
+  revise: (id: string, body: unknown) => post(`/api/reviews/${id}/revise`, body),
+  refine: (id: string, body: unknown) => post(`/api/reviews/${id}/refine`, body),
+  choose: (id: string, text: string, editors: Seat[]) => post(`/api/reviews/${id}/choose`, { text, editors }),
+  discardCandidates: (id: string) => post(`/api/reviews/${id}/discard`, {}),
+  retryReviewer: (id: string, key: string, seat?: Seat) => post(`/api/reviews/${id}/retry`, { key, seat }),
+  usage: () => request<Usage[]>('/api/usage'),
+  integrations: () => request<IntegrationStatus>('/api/integrations'),
+  saveIntegrations: (body: unknown) => request<IntegrationStatus>('/api/integrations', { method: 'PUT', body: JSON.stringify(body) }),
+  importUrl: (url: string) => post<{ name: string; text: string; source: string }>('/api/import/url', { url }),
+  exportConfluence: (body: { parentUrl: string; title: string; markdown: string }) => post<{ url: string }>('/api/export/confluence', body),
+  exportNotion: (body: { parentUrl: string; title: string; markdown: string }) => post<{ url: string }>('/api/export/notion', body),
+  jiraIssueTypes: (project: string) => request<{ id: string; name: string }[]>(`/api/integrations/jira/issuetypes?project=${encodeURIComponent(project)}`),
+  exportJira: (body: { projectKey: string; issueTypeId: string; items: string[]; description?: string }) =>
+    post<{ created: { key: string; url: string; summary: string }[] }>('/api/export/jira', body),
+  settings: () => request<AppSettings>('/api/settings'),
+  saveSettings: (patch: Partial<AppSettings>) => request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  startChat: (body: { seat: Seat; text?: string; images?: ImageUpload[]; workspace?: string; mode?: AgentView }) => post<{ id: string }>('/api/chats', body),
+  openTerm: (id: string, seat: Seat, cols: number, rows: number) => post<{ termId: string; command: string }>(`/api/chats/${id}/term`, { seat, cols, rows }),
+  chatTerm: (id: string) => request<{ term: { termId: string; command: string } | null }>(`/api/chats/${id}/term`),
+  termInput: (termId: string, data: string) => post(`/api/terms/${termId}/input`, { data }),
+  termResize: (termId: string, cols: number, rows: number) => post(`/api/terms/${termId}/resize`, { cols, rows }),
+  killTerm: (termId: string) => post(`/api/terms/${termId}/kill`, {}),
+  chatFiles: (id: string) => request<WorkFile[]>(`/api/chats/${id}/files`),
+  chatFile: (id: string, path: string) => request<{ path: string; text: string }>(`/api/chats/${id}/file?path=${encodeURIComponent(path)}`),
+  openChatFolder: (id: string) => post(`/api/chats/${id}/open-folder`, {}),
+  openChatTerminal: (id: string, seat: Seat) => post<{ command: string; resumed: boolean }>(`/api/chats/${id}/terminal`, { seat }),
+  pickFolder: (prompt: string) => post<{ path: string | null }>('/api/pick-folder', { prompt }),
+  chat: (id: string) => request<ChatInfo>(`/api/chats/${id}`),
+  sendChat: (id: string, body: { text: string; images?: ImageUpload[]; seat?: Seat }) => post(`/api/chats/${id}/messages`, body),
+  stopChat: (id: string) => post(`/api/chats/${id}/stop`, {}),
+  history: () => request<HistoryEntry[]>('/api/history'),
+  historyRecord: (id: string) => request<HistoryRecord>(`/api/history/${id}`),
+};
+
+// 폴더 고르기: 데스크톱 앱이면 앱 창의 폴더 고르기, 브라우저면 로컬 서버가 이 PC의 폴더 고르기 창을 띄운다.
+// 고르지 않으면 null
+export async function chooseFolder(prompt: string) {
+  if (desktop?.pickFolder) return desktop.pickFolder();
+  return (await api.pickFolder(prompt)).path;
+}
+
+// 토론에서 만든 기획서 초안을 새 리뷰 화면으로 넘길 때 쓰는 sessionStorage 키
+export const REVIEW_DRAFT_KEY = 'grusoop.reviewDraft';
+
+export function saveBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function downloadFrom(path: string, body: unknown, fileName: string) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error('DOCX를 만들지 못했습니다.');
+  saveBlob(await res.blob(), fileName);
+}
+
+export function downloadDocx(markdown: string, fileName: string) {
+  return downloadFrom('/api/export/docx', { markdown, fileName }, fileName);
+}
+
+// 리뷰 의견 목록: 판정별 표가 든 Word 문서
+export function downloadReviewDocx(docName: string, reviewers: Seat[], items: ReviewItem[], fileName: string) {
+  return downloadFrom('/api/export/review-docx', { docName, reviewers, items, fileName }, fileName);
+}
+
+// 리뷰 의견 목록: 엑셀에서 바로 열리는 CSV (한글이 깨지지 않게 BOM을 붙인다)
+export function downloadReviewCsv(reviewers: Seat[], items: ReviewItem[], fileName: string) {
+  const who = (key: string) => {
+    const r = reviewers.find((x) => x.key === key);
+    return r ? `${r.label}${r.persona?.name ? ` · ${r.persona.name}` : ''}` : key;
+  };
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const order = { 중요: 0, 보통: 1, 제안: 2 };
+  const rows = [...items]
+    .sort((a, b) => order[a.severity] - order[b.severity])
+    .map((it) => [it.severity, it.location || '전체', it.text, who(it.reviewer), it.common ? '공통' : ''].map(esc).join(','));
+  const csv = ['판정,위치,의견,낸 AI,공통 지적', ...rows].join('\r\n');
+  saveBlob(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }), fileName);
+}
+
+export const imageUrl = (sessionId: string, img: ImageRef) => `/api/images/${sessionId}/${img.file}`;
+
+export const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp';
+export const isImageFile = (f: File) => /\.(png|jpe?g|gif|webp)$/i.test(f.name);
+
+export async function toUploads(files: File[]): Promise<ImageUpload[]> {
+  return Promise.all(files.map(async (f) => ({ name: f.name, base64: await readFileBase64(f) })));
+}
+
+export function readFileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// 서버가 보내는 진행 이벤트를 받는다. 연결이 끊긴 세션이면 onMissing을 부른다.
+// 보던 중에 앱(서버)이 꺼지면, 다시 켜질 때까지 기다렸다가 화면을 새로 불러온다.
+export function subscribe<E>(path: string, onEvent: (e: E) => void, onMissing: () => void) {
+  const source = new EventSource(path);
+  let received = false;
+  let retry: ReturnType<typeof setInterval> | undefined;
+  source.onmessage = (msg) => {
+    received = true;
+    onEvent(JSON.parse(msg.data) as E);
+  };
+  source.onerror = () => {
+    source.close();
+    if (!received) {
+      onMissing();
+      return;
+    }
+    retry = setInterval(() => {
+      fetch(path.replace(/\/stream$/, ''))
+        .then((res) => res.ok && window.location.reload())
+        .catch(() => {});
+    }, 3000);
+  };
+  return () => {
+    source.close();
+    clearInterval(retry);
+  };
+}

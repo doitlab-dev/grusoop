@@ -1,0 +1,9 @@
+# Grusoop 공유 링크 서버 (Cloudflare Pages + Functions + KV)
+# 처음 한 번: npx wrangler login → npx wrangler kv namespace create SHARES → 나온 id를 아래에 넣는다
+name = "grusoop-share"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "SHARES"
+id = "0e6ab292fe4b473bb5f9422a9eb736cf"

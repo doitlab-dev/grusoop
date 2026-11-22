@@ -1,0 +1,619 @@
+import { useEffect, useMemo, useState } from 'react';
+import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { Text } from '@astryxdesign/core/Text';
+import { Button } from '@astryxdesign/core/Button';
+import { Token } from '@astryxdesign/core/Token';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import { TextArea } from '@astryxdesign/core/TextArea';
+import { Selector } from '@astryxdesign/core/Selector';
+import { Card } from '@astryxdesign/core/Card';
+import { Divider } from '@astryxdesign/core/Divider';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Spinner } from '@astryxdesign/core/Spinner';
+import { ProgressBar } from '@astryxdesign/core/ProgressBar';
+import { ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { XMarkIcon } from '@heroicons/react/24/outline';
+import { api, downloadDocx, REVIEW_DRAFT_KEY, subscribe, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
+import { useApp, usableAgents } from '../state';
+import { Shell } from '../components/Shell';
+import { AgentIcon } from '../components/AgentIcon';
+import { AgentModelPicker } from '../components/SeatPicker';
+import { SummaryView, Transcript, type TurnError } from '../components/Views';
+import { ShareDialog, type ShareSource } from '../components/ShareDialog';
+import { CompareView } from '../components/CompareView';
+import { ExportMenu } from '../components/ExportMenu';
+import { ImageStrip } from '../components/Attachments';
+
+type DebateEvent =
+  | { type: 'round'; round: number }
+  | { type: 'turn-start'; round: number; participant: string }
+  | { type: 'turn'; round: number; participant: string; text: string; summary?: string | null; reply?: boolean }
+  | { type: 'turn-error'; round: number; participant: string; message: string; limited?: boolean }
+  | { type: 'moderating'; round: number }
+  | ({ type: 'moderator' } & TranscriptEntry)
+  | { type: 'seat-replaced'; key: string; seat: Seat }
+  | { type: 'user'; round: number; text: string; to?: string | null; continuation?: boolean }
+  | { type: 'continued'; previous: DebateSummary | null; fromRound: number; rounds: number }
+  | { type: 'summary-start' }
+  | { type: 'summary'; summary: DebateSummary }
+  | { type: 'done' }
+  | { type: 'interrupted' }
+  | { type: 'resumed' }
+  | { type: 'error'; message: string };
+
+interface Base {
+  topic: string;
+  participants: Seat[];
+  rounds: number;
+  moderator?: Seat;
+  order?: 'sequential' | 'parallel' | 'moderated';
+  images?: ImageRef[];
+  drafts?: DraftSet | null;
+  conclusions?: Conclusion[];
+}
+
+const EXTRA_ROUNDS = [1, 2, 3];
+
+// 결론이 마음에 들지 않을 때: 아쉬운 점을 적고 라운드를 더 돌린 뒤 다시 정리한다
+function ContinueCard({ id }: { id: string }) {
+  const [direction, setDirection] = useState('');
+  const [rounds, setRounds] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Card padding={4} variant="muted">
+      <VStack gap={3}>
+        <Text as="h2" weight="bold">
+          토론 이어가기
+        </Text>
+        <Text type="supporting" color="secondary">
+          결론이 마음에 들지 않으면 무엇이 아쉬운지 적고 라운드를 더 진행하세요. 참가자들이 그 점을 중심으로 다시 토론하고 사회자가 새로 정리합니다. 지금 결론은 '이전 결론'으로 남습니다.
+        </Text>
+        <TextArea
+          label="무엇이 아쉬웠나요"
+          value={direction}
+          onChange={setDirection}
+          rows={3}
+          placeholder="예: 비용 근거가 약해요. 경쟁사 사례와 단계별 도입안을 더 구체적으로 다뤄 주세요."
+        />
+        <HStack gap={2} align="center" wrap="wrap">
+          <Text type="supporting" color="secondary">
+            더 진행할 라운드
+          </Text>
+          {EXTRA_ROUNDS.map((r) => (
+            <Token key={r} label={`${r}라운드`} color={rounds === r ? 'blue' : 'default'} onClick={() => setRounds(r)} />
+          ))}
+          <span style={{ flexGrow: 1 }} />
+          <Button
+            label="이어서 토론"
+            variant="primary"
+            clickAction={async () => {
+              setError(null);
+              try {
+                await api.continueDebate(id, rounds, direction);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          />
+        </HStack>
+        {error && <Banner status="error" title="이어서 토론하지 못했습니다" description={error} />}
+      </VStack>
+    </Card>
+  );
+}
+
+// 이어서 토론하기 전의 결론들. 접어 두고 필요할 때 펼쳐 본다.
+function PreviousConclusions({ conclusions, participants }: { conclusions: Conclusion[]; participants: Seat[] }) {
+  if (!conclusions.length) return null;
+  return (
+    <VStack gap={2}>
+      <Text color="secondary">이전 결론</Text>
+      {conclusions.map((c, i) => (
+        <details key={i} className="prev-conclusion">
+          <summary>
+            <strong>결론 {i + 1}</strong> · 라운드 {c.afterRound}까지
+            {c.summary?.recommendation ? ` · ${c.summary.recommendation}` : ''}
+          </summary>
+          <div className="prev-conclusion-body">{c.summary ? <SummaryView summary={c.summary} participants={participants} /> : null}</div>
+        </details>
+      ))}
+    </VStack>
+  );
+}
+
+// 발언이 막힌 참가자(또는 사회자)를 다른 AI로 바꾼다. 다음 차례부터 바뀐 AI가 말한다.
+function SeatSwap({ id, error, seat }: { id: string; error: TurnError; seat?: Seat }) {
+  const [open, setOpen] = useState(Boolean(error.limited));
+  const [next, setNext] = useState<Seat>({ agentId: seat?.agentId ?? '', model: '', label: seat?.label ?? '', persona: null });
+  const [done, setDone] = useState(false);
+  if (done) return <Text type="supporting">바꿨습니다. 다음 차례부터 적용됩니다.</Text>;
+  if (!open) return <Button label="다른 AI로 바꾸기" variant="secondary" size="sm" onClick={() => setOpen(true)} />;
+  return (
+    <VStack gap={2}>
+      <AgentModelPicker seat={next} onChange={setNext} labelPrefix="바꿀" withPersona={false} />
+      <Button
+        label="이 AI로 바꾸기"
+        variant="secondary"
+        size="sm"
+        isDisabled={!next.agentId}
+        clickAction={async () => {
+          await api.replaceDebateSeat(id, error.participant, { ...next, persona: seat?.persona ?? null });
+          setDone(true);
+        }}
+      />
+    </VStack>
+  );
+}
+
+// 토론 결과를 문서(마크다운)로 옮긴다
+function toMarkdown(base: Base, transcript: TranscriptEntry[], summary: DebateSummary | null) {
+  const name = (k: string) => base.participants.find((p) => p.key === k);
+  const lines = [`# ${base.topic}`, ''];
+  if (summary && !summary.error) {
+    lines.push('## 추천안', summary.recommendation ?? '', '', summary.rationale ?? '', '');
+    lines.push('## 합의점', ...(summary.agreements ?? []).map((a) => `- ${a}`), '');
+    lines.push('## 다음 할 일', ...(summary.nextActions ?? []).map((a) => `- ${a}`), '');
+    if (summary.disagreements?.length) {
+      lines.push('## 의견이 갈린 부분');
+      for (const d of summary.disagreements) {
+        lines.push(`- **${d.issue}**`, ...Object.entries(d.positions ?? {}).map(([k, v]) => `  - ${k}: ${v}`));
+      }
+      lines.push('');
+    }
+  }
+  (base.conclusions ?? []).forEach((c, i) => {
+    if (!c.summary || c.summary.error) return;
+    lines.push(`## 이전 결론 ${i + 1} (라운드 ${c.afterRound}까지)`, c.summary.recommendation ?? '', '', c.summary.rationale ?? '', '');
+    if (c.direction) lines.push(`이어서 토론한 이유: ${c.direction}`, '');
+  });
+  lines.push('## 토론 내용');
+  for (const t of transcript) {
+    const p = name(t.speaker);
+    if (t.speaker === 'moderator') {
+      const asks = (t.questions ?? []).filter((q) => q.question).map((q) => `  - ${name(q.to)?.label}에게: ${q.question}`);
+      lines.push(`**사회자 정리 (라운드 ${t.round} 시작 전)**: ${t.text}`, ...asks, '');
+    } else if (t.speaker === 'user') {
+      const to = t.continuation ? ' · 이어서 토론 요청' : t.to ? ` → ${name(t.to)?.label}에게 질문` : '';
+      lines.push(`**나${to} (라운드 ${t.round})**: ${t.text}`, '');
+    } else {
+      const reply = t.reply ? ', 질문에 답변' : '';
+      lines.push(`**${p?.label} · ${p?.persona?.name ?? '자유 관점'} (라운드 ${t.round}${reply})**${t.summary ? ` — ${t.summary}` : ''}`, '', t.text, '');
+    }
+  }
+  return lines.join('\n');
+}
+
+export function DebateRoom({ id }: { id: string }) {
+  const { refreshHistory, go, agents } = useApp();
+  const usable = usableAgents(agents);
+  const [base, setBase] = useState<Base | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
+  const [errors, setErrors] = useState<TurnError[]>([]);
+  const [moderating, setModerating] = useState<number | null>(null);
+  const [writers, setWriters] = useState<Seat[]>([]);
+  const [drafts, setDrafts] = useState<DraftSet | null>(null);
+  const [conclusions, setConclusions] = useState<Conclusion[]>([]);
+  const [speaking, setSpeaking] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [phase, setPhase] = useState<'running' | 'summarizing' | 'interrupted' | 'done' | 'missing'>('running');
+  const [summary, setSummary] = useState<DebateSummary | null>(null);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [say, setSay] = useState('');
+  const [sayTo, setSayTo] = useState('all');
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [resuming, setResuming] = useState(false);
+
+  useEffect(() => {
+    let closed = false;
+    // 서버가 진행 중인 토론을 갖고 있으면 실시간으로, 아니면 저장된 기록에서 불러온다
+    api
+      .debate(id)
+      .then((info) => {
+        if (closed) return;
+        setBase(info);
+        setDrafts(info.drafts);
+        const unsub = subscribe<DebateEvent>(`/api/debates/${id}/stream`, onEvent, () => setPhase('missing'));
+        cleanup = unsub;
+      })
+      .catch(async () => {
+        try {
+          const rec = await api.historyRecord(id);
+          const d = rec.data as unknown as Base & { transcript: TranscriptEntry[]; summary: DebateSummary };
+          setBase(d);
+          setDrafts(d.drafts ?? null);
+          setConclusions(d.conclusions ?? []);
+          setTranscript(d.transcript);
+          setSummary(d.summary);
+          setPhase('done');
+        } catch {
+          setPhase('missing');
+        }
+      });
+    let cleanup = () => {};
+    const seen = { turns: [] as TranscriptEntry[], conclusions: [] as Conclusion[] };
+    function onEvent(e: DebateEvent) {
+      switch (e.type) {
+        case 'round':
+          setRound(e.round);
+          break;
+        case 'turn-start':
+          setSpeaking(e.participant);
+          setModerating(null);
+          break;
+        case 'moderating':
+          setModerating(e.round);
+          break;
+        case 'moderator': {
+          const { type: _t, ...entry } = e;
+          void _t;
+          seen.turns = [...seen.turns, entry];
+          setTranscript(seen.turns);
+          setModerating(null);
+          break;
+        }
+        case 'seat-replaced':
+          setBase((b) =>
+            b &&
+            (e.key === 'moderator'
+              ? { ...b, moderator: e.seat }
+              : { ...b, participants: b.participants.map((p) => (p.key === e.key ? e.seat : p)) }),
+          );
+          break;
+        case 'turn':
+          seen.turns = [...seen.turns, { round: e.round, speaker: e.participant, text: e.text, summary: e.summary, reply: e.reply }];
+          setTranscript(seen.turns);
+          setSpeaking(null);
+          break;
+        case 'user':
+          seen.turns = [...seen.turns, { round: e.round, speaker: 'user', text: e.text, to: e.to ?? undefined, continuation: e.continuation }];
+          setTranscript(seen.turns);
+          break;
+        case 'continued':
+          // 지금 결론을 '이전 결론'으로 옮기고 다시 진행 중으로 돌아간다
+          if (e.previous) seen.conclusions = [...seen.conclusions, { summary: e.previous, afterRound: e.fromRound - 1 }];
+          setConclusions(seen.conclusions);
+          setSummary(null);
+          setDrafts(null);
+          setErrors([]);
+          setFatal(null);
+          setStopping(false);
+          setPhase('running');
+          setBase((b) => b && { ...b, rounds: e.rounds });
+          refreshHistory();
+          break;
+        case 'turn-error':
+          setErrors((x) => [...x, e]);
+          setSpeaking(null);
+          setModerating(null);
+          break;
+        case 'summary-start':
+          setPhase('summarizing');
+          setSpeaking(null);
+          break;
+        case 'summary':
+          setSummary(e.summary);
+          break;
+        case 'done':
+          setPhase('done');
+          refreshHistory();
+          break;
+        case 'interrupted':
+          setPhase('interrupted');
+          setSpeaking(null);
+          break;
+        case 'resumed':
+          // 멈추기 전에 실패한 발언은 이어서 진행할 때 다시 시도한다
+          setPhase('running');
+          setErrors([]);
+          setFatal(null);
+          setStopping(false);
+          setResuming(false);
+          break;
+        case 'error':
+          setFatal(e.message);
+          setPhase('interrupted');
+          break;
+      }
+    }
+    return () => {
+      closed = true;
+      cleanup();
+    };
+  }, [id]);
+
+  const shareSource: ShareSource | null = useMemo(
+    () =>
+      base && {
+        localId: id,
+        kind: 'debate',
+        title: base.topic,
+        meta: `참가자 ${base.participants.length}명 · ${base.rounds}라운드`,
+        data: { topic: base.topic, participants: base.participants, transcript, summary, conclusions },
+      },
+    [base, id, transcript, summary, conclusions],
+  );
+
+  async function send() {
+    if (!say.trim()) return;
+    await api.interject(id, say, sayTo === 'all' ? null : sayTo);
+    setSay('');
+  }
+
+  useEffect(() => {
+    if (writers.length || !usable.length || !base) return;
+    const first = base.moderator ?? { agentId: usable[0].id, model: '', label: usable[0].name };
+    setWriters([{ agentId: first.agentId, model: first.model ?? '', label: first.label }]);
+  }, [usable.length, base]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 결론으로 기획 문서 초안을 쓴다. 쓴 AI가 하나면 바로 리뷰 화면으로, 여럿이면 비교해 고른다.
+  async function draft() {
+    setDrafting(true);
+    setDraftError(null);
+    try {
+      const set = await api.drafts(id, writers);
+      const ok = set.drafts.filter((d) => d.text);
+      if (set.drafts.length === 1 && ok.length === 1) {
+        startReviewWith(ok[0].name ?? `${base?.topic ?? ''} 기획 초안.md`, ok[0].text!);
+        return;
+      }
+      if (!ok.length) throw new Error(set.drafts.map((d) => `${d.writer.label}: ${d.error}`).join(' / '));
+      setDrafts(set);
+      setDrafting(false);
+    } catch (e) {
+      setDraftError(e instanceof Error ? e.message : String(e));
+      setDrafting(false);
+    }
+  }
+
+  function startReviewWith(name: string, text: string) {
+    sessionStorage.setItem(REVIEW_DRAFT_KEY, JSON.stringify({ name, text }));
+    go('review');
+  }
+
+  if (phase === 'missing' && !base) {
+    return (
+      <Shell title="아이디어 토론">
+        <Banner status="warning" title="토론을 찾을 수 없습니다" description="삭제되었거나 이 PC에서 진행한 토론이 아닙니다. 지난 토론은 왼쪽 목록에서 열 수 있습니다." />
+      </Shell>
+    );
+  }
+  if (!base) {
+    return (
+      <Shell title="아이디어 토론">
+        <HStack gap={2} align="center" justify="center">
+          <Spinner size="sm" />
+          <Text color="secondary">불러오는 중…</Text>
+        </HStack>
+      </Shell>
+    );
+  }
+
+  const done = phase === 'done';
+  const interrupted = phase === 'interrupted';
+
+  async function resume(finish: boolean) {
+    setResuming(true);
+    await api.resumeDebate(id, finish);
+  }
+  const progress = done ? 100 : phase === 'summarizing' ? 95 : Math.round(((transcript.filter((t) => t.speaker !== 'user').length) / (base.participants.length * base.rounds)) * 90);
+
+  return (
+    <Shell
+      title="아이디어 토론"
+      crumb={done ? '결론' : interrupted ? '중단됨' : '진행 중'}
+      wide
+      actions={
+        <>
+          {!done && !interrupted && (
+            <Token label={phase === 'summarizing' ? '사회자 정리 중' : moderating ? '사회자가 다음 라운드 준비 중' : `라운드 ${round || 1} / ${base.rounds}`} color="blue" size="sm" />
+          )}
+          {interrupted && <Token label="중단됨" color="gray" size="sm" />}
+          {!done && phase === 'running' && (
+            <Button
+              label="지금 끝내고 정리"
+              variant="secondary"
+              size="sm"
+              isLoading={stopping}
+              clickAction={async () => {
+                setStopping(true);
+                await api.stopDebate(id);
+              }}
+            />
+          )}
+          {done && (
+            <ExportMenu
+              title={base.topic.slice(0, 120)}
+              markdown={toMarkdown({ ...base, conclusions }, transcript, summary)}
+              jiraItems={summary && !summary.error ? summary.nextActions : undefined}
+              jiraDescription={summary && !summary.error ? `토론 '${base.topic}'에서 나온 할 일입니다.\n\n추천안: ${summary.recommendation ?? ''}\n\n${summary.rationale ?? ''}` : ''}
+              extraItems={[{ label: 'Word 문서 (DOCX)', onClick: () => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${base.topic.slice(0, 40)}.docx`) }]}
+            />
+          )}
+          <Button label="공유" variant="secondary" size="sm" icon={<ArrowUpOnSquareIcon width={14} height={14} />} onClick={() => setSharing(true)} />
+        </>
+      }
+    >
+      <HStack gap={8} align="start" wrap="wrap">
+        <VStack gap={5} style={{ flex: '999 1 520px', minWidth: 0 }}>
+          <Text as="h1" type="display-3" weight="bold">
+            {base.topic}
+          </Text>
+          {interrupted && (
+            <Banner
+              status="warning"
+              title="토론이 중간에 멈췄습니다"
+              description={fatal ?? '앱이 꺼져서 진행이 멈췄습니다. 지금까지의 발언은 그대로 남아 있습니다.'}
+              endContent={
+                <HStack gap={2} wrap="wrap">
+                  <Button label="이어서 진행" variant="primary" size="sm" isLoading={resuming} clickAction={() => resume(false)} />
+                  <Button label="여기까지 정리" variant="secondary" size="sm" isDisabled={resuming} clickAction={() => resume(true)} />
+                </HStack>
+              }
+            />
+          )}
+
+          <ImageStrip sessionId={id} images={base.images ?? []} />
+          {summary && (
+            <>
+              <SummaryView summary={summary} participants={base.participants} />
+              {done && !summary.error && (
+                <Card padding={4} variant="muted">
+                  <VStack gap={3}>
+                    <Text as="h2" weight="bold">
+                      기획서 초안 만들기
+                    </Text>
+                    <Text type="supporting" color="secondary">
+                      결론을 바탕으로 기획 문서 초안을 씁니다. 쓸 AI를 2~3개 고르면 나란히 비교해 고르거나 섹션별로 합칠 수 있습니다. 고른 초안은 문서 리뷰로 넘어갑니다.
+                    </Text>
+                    {writers.map((w, i) => (
+                      <HStack key={i} gap={2} align="center">
+                        <AgentModelPicker seat={w} onChange={(s2) => setWriters(writers.map((x, j) => (j === i ? s2 : x)))} labelPrefix={`초안 ${i + 1}`} withPersona={false} />
+                        {writers.length > 1 && (
+                          <IconButton label={`초안 ${i + 1} 빼기`} variant="secondary" icon={<XMarkIcon width={14} height={14} />} onClick={() => setWriters(writers.filter((_, j) => j !== i))} />
+                        )}
+                      </HStack>
+                    ))}
+                    <HStack gap={2} wrap="wrap">
+                      {writers.length < 3 && usable.length > 0 && (
+                        <Button
+                          label="+ 비교할 AI 추가"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            const a = usable[writers.length % usable.length];
+                            setWriters([...writers, { agentId: a.id, model: '', label: a.name }]);
+                          }}
+                        />
+                      )}
+                      <span style={{ flexGrow: 1 }} />
+                      <Button
+                        label={writers.length > 1 ? `${writers.length}개 AI로 초안 쓰기` : '초안 쓰기'}
+                        variant="primary"
+                        isLoading={drafting}
+                        isDisabled={!writers.length}
+                        clickAction={draft}
+                      />
+                    </HStack>
+                    {drafting && <Text type="supporting" color="secondary">초안을 쓰고 있습니다. 1~2분 걸립니다.</Text>}
+                    {draftError && <Banner status="error" title="초안을 만들지 못했습니다" description={draftError} />}
+                  </VStack>
+                </Card>
+              )}
+              {drafts && drafts.drafts.length > 1 && (
+                <VStack gap={3}>
+                  <Divider label={`초안 비교 · ${new Date(drafts.at).toLocaleString('ko-KR')}`} />
+                  <CompareView
+                    options={drafts.drafts.map((d) => ({ seat: d.writer, text: d.text, error: d.error }))}
+                    pickLabel="리뷰 시작"
+                    onPick={(text) => startReviewWith(`${base.topic.slice(0, 40)} 기획 초안.md`, text)}
+                  />
+                </VStack>
+              )}
+              {done && !summary.error && <ContinueCard id={id} />}
+              <PreviousConclusions conclusions={conclusions} participants={base.participants} />
+              <Divider label="토론 내용" />
+            </>
+          )}
+          {!summary && conclusions.length > 0 && (
+            <>
+              <PreviousConclusions conclusions={conclusions} participants={base.participants} />
+              <Divider label="토론 내용" />
+            </>
+          )}
+
+          <Transcript
+            participants={base.participants}
+            transcript={transcript}
+            speaking={speaking}
+            errors={errors}
+            moderating={moderating}
+            errorAction={(e) =>
+              done ? undefined : (
+                <SeatSwap id={id} error={e} seat={e.participant === 'moderator' ? base.moderator : base.participants.find((p) => p.key === e.participant)} />
+              )
+            }
+          />
+          {phase === 'summarizing' && !summary && (
+            <Card variant="muted" padding={4}>
+              <HStack gap={2} align="center">
+                <Spinner size="sm" />
+                <Text color="secondary">사회자가 토론을 정리하고 있습니다…</Text>
+              </HStack>
+            </Card>
+          )}
+
+          {!done && (
+            <>
+              <Divider />
+              <HStack gap={2} align="end">
+                <div style={{ flex: '0 0 200px' }}>
+                  <Selector
+                    label="받는 사람"
+                    value={sayTo}
+                    onChange={setSayTo}
+                    width="100%"
+                    options={[
+                      { value: 'all', label: '모두에게' },
+                      ...base.participants.map((p) => ({ value: p.key!, label: `${p.label} · ${p.persona?.name ?? '자유 관점'}`, description: '이 AI가 바로 답합니다' })),
+                    ]}
+                  />
+                </div>
+                <TextInput
+                  label="토론에 끼어들기"
+                  value={say}
+                  onChange={setSay}
+                  onEnter={send}
+                  placeholder={sayTo === 'all' ? '방향을 잡아주거나 정보를 보태세요 · 다음 발언자부터 반영됩니다' : '이 AI에게 물어볼 것을 쓰세요 · 지금 발언이 끝나면 바로 답합니다'}
+                  width="100%"
+                  isDisabled={phase !== 'running' && !interrupted}
+                />
+                <Button label="보내기" variant="primary" clickAction={send} isDisabled={!say.trim() || (phase !== 'running' && !interrupted)} />
+              </HStack>
+            </>
+          )}
+        </VStack>
+
+        <VStack gap={3} style={{ flex: '1 1 260px', minWidth: 0 }}>
+          <Card padding={4}>
+            <VStack gap={3}>
+              <Text as="h2" weight="bold">
+                참가자
+              </Text>
+              {base.participants.map((p) => (
+                <HStack key={p.key} gap={2} align="center">
+                  <AgentIcon id={p.agentId} name={p.label} size={24} />
+                  <VStack gap={0} width="100%">
+                    <Text type="supporting" weight="semibold">
+                      {p.label}
+                    </Text>
+                    <Text type="supporting" color="secondary">
+                      {p.persona?.name ?? '자유 관점'}
+                    </Text>
+                  </VStack>
+                  {speaking === p.key && <Spinner size="sm" label="작성 중" />}
+                </HStack>
+              ))}
+            </VStack>
+          </Card>
+          <Card padding={4}>
+            <VStack gap={2}>
+              <Text as="h2" weight="bold">
+                진행
+              </Text>
+              <ProgressBar label="토론 진행률" value={progress} />
+              <Text type="supporting" color="secondary">
+                {base.participants.length}명 × {base.order === 'moderated' ? `최대 ${base.rounds}` : base.rounds}라운드 · {base.order === 'moderated' ? '사회자 진행' : base.order === 'parallel' ? '동시에' : '차례대로'} · 사회자{' '}
+                {base.moderator?.label ?? base.participants[0].label}
+              </Text>
+            </VStack>
+          </Card>
+        </VStack>
+      </HStack>
+      {shareSource && <ShareDialog isOpen={sharing} onOpenChange={setSharing} source={shareSource} />}
+    </Shell>
+  );
+}

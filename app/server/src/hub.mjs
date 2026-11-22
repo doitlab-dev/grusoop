@@ -1,0 +1,93 @@
+// 토론·리뷰 진행 상황을 화면에 실시간(SSE)으로 보내는 공용 이벤트 저장소
+import { randomUUID } from 'node:crypto';
+import { saveLive } from './store.mjs';
+
+export function createSession(kind, data) {
+  return { id: randomUUID(), kind, createdAt: new Date().toISOString(), events: [], listeners: new Set(), ...data };
+}
+
+export function emit(session, event) {
+  const e = { ...event, at: new Date().toISOString() };
+  session.events.push(e);
+  for (const send of session.listeners) send(e);
+  saveLive(session);
+  const note = NOTICES[e.type]?.(session, e);
+  if (note) notify({ id: session.id, kind: session.kind, title: session.title ?? session.topic ?? session.docName, ...note });
+}
+
+// 저장하지 않고 지금 보고 있는 화면에만 보낸다 (실시간 출력 글자처럼 잦고 사라져도 되는 것)
+export function broadcast(session, event) {
+  for (const send of session.listeners) send(event);
+}
+
+// 사용자가 봐야 할 순간(끝남, 고를 차례, 실패)에 앱 전체로 알린다. 화면이 데스크톱 알림을 띄운다.
+const NOTICES = {
+  done: () => ({ body: '토론이 끝나 결론이 정리되었습니다.' }),
+  'reviews-done': (s) => ({ body: `리뷰 의견 ${s.items.length}개가 모였습니다. 반영할 의견을 고르세요.` }),
+  revised: () => ({ body: '문서 수정본이 나왔습니다.' }),
+  candidates: (_s, e) => ({ body: `수정본 ${e.candidates.length}개가 나왔습니다. 비교해서 고르세요.` }),
+  'revise-error': (_s, e) => ({ body: `문서를 고치지 못했습니다: ${e.message}`, error: true }),
+  error: (_s, e) => ({ body: `진행이 멈췄습니다: ${e.message}`, error: true }),
+  'turn-error': (_s, e) => (e.limited ? { body: '사용량 한도에 걸린 AI가 있습니다. 다른 AI로 바꿔 계속할 수 있습니다.', error: true } : null),
+  message: (_s, e) =>
+    e.message.role === 'assistant'
+      ? { body: `${e.message.seat?.label ?? 'AI'}가 답했습니다.` }
+      : e.message.role === 'error'
+        ? { body: `답을 받지 못했습니다: ${e.message.text}`, error: true }
+        : null,
+  'reviewer-error': (_s, e) => (e.limited ? { body: '사용량 한도에 걸린 리뷰어가 있습니다. 다른 AI로 다시 검토할 수 있습니다.', error: true } : null),
+};
+
+const noticeListeners = new Set();
+
+function notify(note) {
+  const e = { ...note, at: new Date().toISOString() };
+  for (const send of noticeListeners) send(e);
+}
+
+// 열려 있는 화면마다 알림 통로를 하나씩 연다
+export function streamNotices(req, res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  noticeListeners.add(send);
+  req.on('close', () => noticeListeners.delete(send));
+}
+
+// 파일에서 다시 읽은 세션에 화면 연결 목록을 붙인다
+export function revive(session) {
+  return { ...session, listeners: new Set() };
+}
+
+export function stream(session, req, res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  session.events.forEach(send);
+  // 실시간 출력 중에 화면을 열었으면 지금까지 나온 출력을 한 번에 보낸다
+  if (session.live) send({ type: 'live', live: session.live });
+  session.listeners.add(send);
+  req.on('close', () => session.listeners.delete(send));
+}
+
+// AI 응답에서 JSON 부분만 꺼낸다 (설명 문장이나 ```json 블록이 섞여 와도 처리)
+export function extractJson(text, open = '{') {
+  const close = open === '{' ? '}' : ']';
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const body = fenced ? fenced[1] : text;
+  const start = body.indexOf(open);
+  const end = body.lastIndexOf(close);
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(body.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+// AI가 문서 전체를 ```markdown 블록으로 감싸 보내면 벗겨 낸다
+export function stripFence(text) {
+  return text.replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/m, '$1').trim();
+}

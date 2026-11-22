@@ -1,0 +1,529 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { Text } from '@astryxdesign/core/Text';
+import { Button } from '@astryxdesign/core/Button';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import { Grid } from '@astryxdesign/core/Grid';
+import { Card } from '@astryxdesign/core/Card';
+import { Divider } from '@astryxdesign/core/Divider';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Spinner } from '@astryxdesign/core/Spinner';
+import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { ArrowUpOnSquareIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import {
+  api,
+  downloadDocx,
+  downloadReviewCsv,
+  downloadReviewDocx,
+  subscribe,
+  type Comment,
+  type ReviewInfo,
+  type ReviewItem,
+  type Seat,
+  type Version,
+} from '../api';
+import { Shell } from '../components/Shell';
+import { AgentIcon } from '../components/AgentIcon';
+import { AgentModelPicker } from '../components/SeatPicker';
+import { AppliedList, GroupToggle, ReviewItemCard, ReviewItemsBySeverity, type ItemSelection } from '../components/Views';
+import { ShareDialog, type ShareSource } from '../components/ShareDialog';
+import { CommentableDoc } from '../components/CommentableDoc';
+import { CompareView } from '../components/CompareView';
+import { ExportMenu } from '../components/ExportMenu';
+import { ImageStrip } from '../components/Attachments';
+import { useApp, usableAgents } from '../state';
+
+const SEVERITY_ORDER = { 중요: 0, 보통: 1, 제안: 2 } as const;
+const MAX_EDITORS = 3;
+
+// 의견 고르기 화면의 필터
+const FILTERS: Record<string, (it: ReviewItem) => boolean> = {
+  all: () => true,
+  important: (it) => it.severity === '중요',
+  common: (it) => Boolean(it.common),
+};
+
+function versionLabel(v: Version) {
+  return v.source === 'comments' ? `수정본 ${v.n} · 코멘트 반영` : `수정본 ${v.n}`;
+}
+
+// 수정 담당 AI 목록 (여럿이면 결과를 비교해 고른다)
+function EditorList({ editors, onChange }: { editors: Seat[]; onChange: (list: Seat[]) => void }) {
+  const { agents } = useApp();
+  const usable = usableAgents(agents);
+  return (
+    <VStack gap={2}>
+      <Text>
+        수정 담당 AI <Text color="secondary">· 2명 이상 고르면 결과를 나란히 비교해 고릅니다</Text>
+      </Text>
+      {editors.map((ed, i) => (
+        <HStack key={i} gap={2} align="center">
+          <AgentModelPicker seat={ed} onChange={(s) => onChange(editors.map((x, j) => (j === i ? s : x)))} labelPrefix={`수정 담당 ${i + 1}`} withPersona={false} />
+          {editors.length > 1 && (
+            <IconButton label={`수정 담당 ${i + 1} 빼기`} variant="secondary" icon={<XMarkIcon width={14} height={14} />} onClick={() => onChange(editors.filter((_, j) => j !== i))} />
+          )}
+        </HStack>
+      ))}
+      {editors.length < MAX_EDITORS && usable.length > 0 && (
+        <div>
+          <Button
+            label="+ 비교할 AI 추가"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const a = usable[editors.length % usable.length];
+              onChange([...editors, { agentId: a.id, model: '', label: a.name }]);
+            }}
+          />
+        </div>
+      )}
+    </VStack>
+  );
+}
+
+// 실패한 리뷰어를 다시 돌린다. 사용량 한도에 걸렸으면 다른 AI로 바꿔서.
+function RetryReviewer({ id, reviewer, limited }: { id: string; reviewer: Seat; limited?: boolean }) {
+  const [seat, setSeat] = useState<Seat>({ ...reviewer, persona: null });
+  const [swapping, setSwapping] = useState(Boolean(limited));
+  return (
+    <VStack gap={2}>
+      {swapping && <AgentModelPicker seat={seat} onChange={setSeat} labelPrefix="바꿀" withPersona={false} />}
+      <HStack gap={2}>
+        <Button
+          label={swapping ? '이 AI로 다시 검토' : '다시 검토'}
+          variant="secondary"
+          size="sm"
+          clickAction={async () => {
+            await api.retryReviewer(id, reviewer.key!, swapping ? { ...seat, persona: reviewer.persona } : undefined);
+          }}
+        />
+        {!swapping && <Button label="다른 AI로" variant="ghost" size="sm" onClick={() => setSwapping(true)} />}
+      </HStack>
+    </VStack>
+  );
+}
+
+export function ReviewRoom({ id }: { id: string }) {
+  const { agents, refreshHistory } = useApp();
+  const usable = usableAgents(agents);
+  const [info, setInfo] = useState<ReviewInfo | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [view, setView] = useState('reviewer');
+  const [filter, setFilter] = useState('all');
+  const [extra, setExtra] = useState('');
+  const [editors, setEditors] = useState<Seat[]>([]);
+  const [shownN, setShownN] = useState<number | null>(null);
+  const [compareTo, setCompareTo] = useState('prev');
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [note, setNote] = useState('');
+  const [reselect, setReselect] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const pickReady = useRef(false);
+
+  // 이벤트가 올 때마다 서버의 리뷰 상태를 다시 읽는다 (여러 이벤트가 몰리면 한 번만)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+    const load = () =>
+      api
+        .review(id)
+        .then((r) => alive && setInfo(r))
+        .catch(() => alive && setMissing(true));
+    load();
+    const unsub = subscribe(
+      `/api/reviews/${id}/stream`,
+      () => {
+        clearTimeout(timer);
+        timer = setTimeout(load, 150);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      unsub();
+    };
+  }, [id]);
+
+  const status = info?.status;
+  const versions = useMemo(() => info?.versions ?? [], [info]);
+  const latest = versions[versions.length - 1] ?? null;
+
+  // 처음 의견이 모이면 중요·보통 의견을 골라 둔다
+  useEffect(() => {
+    if (!info || pickReady.current) return;
+    if (status === 'selecting' || latest) {
+      pickReady.current = true;
+      setPicked(new Set(latest ? latest.itemIds : info.items.filter((it) => it.severity !== '제안').map((it) => it.id)));
+    }
+  }, [info, status, latest]);
+
+  // 새 수정본이 나오면 그 판을 보여 주고 기록 목록을 새로 읽는다
+  useEffect(() => {
+    if (!latest) return;
+    setShownN(latest.n);
+    setReselect(false);
+    refreshHistory();
+  }, [latest?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!editors.length && usable.length) setEditors([{ agentId: usable[0].id, model: '', label: usable[0].name }]);
+  }, [usable.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shown = versions.find((v) => v.n === shownN) ?? latest;
+
+  const shareSource: ShareSource | null = useMemo(
+    () =>
+      info && {
+        localId: id,
+        kind: 'review',
+        title: info.title,
+        meta: `리뷰어 ${info.reviewers.length}명${latest ? ` · 의견 ${latest.itemIds.length}개 반영` : ''}`,
+        data: {
+          docName: info.docName,
+          docText: info.docText,
+          reviewers: info.reviewers,
+          items: info.items,
+          versions,
+          revised: latest && { text: latest.text, itemIds: latest.itemIds, editor: latest.editor },
+        },
+      },
+    [info, id, latest, versions],
+  );
+
+  if (missing && !info) {
+    return (
+      <Shell title="문서 리뷰">
+        <Banner status="warning" title="리뷰를 찾을 수 없습니다" description="삭제되었거나 이 PC에서 진행한 리뷰가 아닙니다. 지난 리뷰는 왼쪽 목록에서 열 수 있습니다." />
+      </Shell>
+    );
+  }
+  if (!info) {
+    return (
+      <Shell title="문서 리뷰">
+        <HStack gap={2} align="center" justify="center">
+          <Spinner size="sm" />
+          <Text color="secondary">불러오는 중…</Text>
+        </HStack>
+      </Shell>
+    );
+  }
+
+  const items = info.items;
+  const reviewing = status === 'reviewing' || status === 'interrupted';
+  const selectingNow = status === 'selecting' || (status === 'done' && reselect) || (status === 'revising' && !latest);
+  const selection: ItemSelection = {
+    picked,
+    isDisabled: !(status === 'selecting' || (status === 'done' && reselect)),
+    onToggle: (ids, on) =>
+      setPicked((s) => {
+        const n = new Set(s);
+        for (const x of ids) {
+          if (on) n.add(x);
+          else n.delete(x);
+        }
+        return n;
+      }),
+  };
+  const filtered = items.filter(FILTERS[filter]);
+  const docBase = info.docName.replace(/\.[^.]+$/, '');
+
+  async function act(fn: () => Promise<unknown>) {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const doRevise = () => act(() => api.revise(id, { itemIds: [...picked], extra, editors }));
+  const doRefine = () =>
+    act(async () => {
+      await api.refine(id, { base: shown?.n, comments, extra: note, editors });
+      setComments([]);
+      setNote('');
+    });
+
+  const step =
+    status === 'done' && !reselect
+      ? '수정본'
+      : status === 'choosing'
+        ? '후보 비교'
+        : status === 'interrupted'
+          ? '중단됨'
+          : reviewing
+            ? '리뷰 중'
+            : '의견 선택';
+  const reviseError = error ?? info.reviseError;
+  const baseText = shown && compareTo === 'prev' && shown.base > 0 ? (versions.find((v) => v.n === shown.base)?.text ?? info.docText) : info.docText;
+
+  return (
+    <Shell
+      title="문서 리뷰"
+      crumb={`${info.title} · ${step}`}
+      wide
+      actions={
+        <>
+          {items.length > 0 && (
+            <DropdownMenu
+              button={{ label: '의견 내보내기', variant: 'secondary', size: 'sm' }}
+              hasChevron
+              items={[
+                { label: 'Word 문서 (판정별 표)', onClick: () => downloadReviewDocx(info.docName, info.reviewers, items, `${docBase} 리뷰 의견.docx`) },
+                { label: '엑셀 (CSV)', onClick: () => downloadReviewCsv(info.reviewers, items, `${docBase} 리뷰 의견.csv`) },
+              ]}
+            />
+          )}
+          {status === 'done' && shown && !reselect && (
+            <>
+              <Button label="의견 다시 고르기" variant="secondary" size="sm" onClick={() => setReselect(true)} />
+              <ExportMenu
+                title={`${docBase} (수정본 ${shown.n})`}
+                markdown={shown.text}
+                extraItems={[
+                  { label: 'Word 문서 (DOCX)', onClick: () => downloadDocx(shown.text, `${docBase} (수정본 ${shown.n}).docx`) },
+                  { label: 'Markdown 복사', onClick: () => navigator.clipboard.writeText(shown.text) },
+                ]}
+              />
+            </>
+          )}
+          <Button label="공유" variant="secondary" size="sm" icon={<ArrowUpOnSquareIcon width={14} height={14} />} onClick={() => setSharing(true)} />
+        </>
+      }
+    >
+      <VStack gap={8}>
+        <VStack gap={2} hAlign="center">
+          <Text as="h1" type="display-2" weight="bold" justify="center">
+            {status === 'done' && !reselect
+              ? `${docBase} 수정본`
+              : status === 'choosing'
+                ? '수정본 후보를 비교해 고르세요'
+                : status === 'interrupted'
+                  ? '리뷰가 중간에 멈췄습니다'
+                  : reviewing
+                    ? '리뷰어들이 검토하고 있습니다'
+                    : '반영할 의견을 고르세요'}
+          </Text>
+          <Text color="secondary" justify="center">
+            {status === 'done' && !reselect && shown
+              ? '수정본에서 고칠 부분을 드래그해 코멘트를 달면, 그 부분만 다시 고칩니다. 정책 결정이 필요한 값은 [대괄호]로 비워 두었습니다.'
+              : status === 'choosing'
+                ? `${info.candidates?.results.length ?? 0}개 AI가 쓴 수정본입니다. 하나를 고르거나, 목차가 같으면 섹션별로 골라 합칠 수 있습니다.`
+                : status === 'interrupted'
+                  ? '앱이 꺼져서 검토가 멈췄습니다. 이미 받은 의견은 그대로 남아 있습니다.'
+                  : reviewing
+                    ? info.parts > 1
+                      ? `문서가 길어 ${info.parts}부분으로 나눠 검토합니다. 리뷰어들이 동시에 읽고 있습니다.`
+                      : '리뷰어들이 동시에 문서를 읽고 있습니다. 보통 1~2분 걸립니다.'
+                    : `리뷰어 ${info.reviewers.length}명이 의견 ${items.length}개를 냈습니다. 두 리뷰어 이상이 같은 곳을 지적한 의견은 '공통 지적'으로 표시됩니다.`}
+          </Text>
+          {status === 'interrupted' && <Button label="이어서 리뷰" variant="primary" clickAction={() => act(() => api.resumeReview(id))} />}
+        </VStack>
+
+        <ImageStrip sessionId={id} images={info.images} />
+
+        {status === 'choosing' && info.candidates ? (
+          <VStack gap={4}>
+            <CompareView
+              options={info.candidates.results.map((c) => ({ seat: c.editor, text: c.text, error: c.error }))}
+              pickLabel="확정"
+              onPick={(text, seats) => act(() => api.choose(id, text, seats))}
+            />
+            <HStack justify="center">
+              <Button label="후보 버리고 돌아가기" variant="ghost" clickAction={() => act(() => api.discardCandidates(id))} />
+            </HStack>
+            {reviseError && <Banner status="error" title="확정하지 못했습니다" description={reviseError} />}
+          </VStack>
+        ) : shown && !selectingNow ? (
+          <HStack gap={6} align="start" wrap="wrap">
+            <VStack gap={3} style={{ flex: '999 1 520px', minWidth: 0 }}>
+              {versions.length > 1 && (
+                <SegmentedControl label="수정본" value={String(shown.n)} onChange={(v) => setShownN(Number(v))} size="sm">
+                  {versions.map((v) => (
+                    <SegmentedControlItem key={v.n} value={String(v.n)} label={versionLabel(v)} />
+                  ))}
+                </SegmentedControl>
+              )}
+              {status === 'revising' && (
+                <Banner status="info" title="새 수정본을 만들고 있습니다" description="끝나면 새 수정본으로 추가됩니다. 지금 보이는 수정본은 그대로 남습니다." />
+              )}
+              <CommentableDoc
+                original={baseText}
+                revised={shown.text}
+                isDisabled={status !== 'done'}
+                onAdd={(c) => setComments((list) => [...list, c])}
+                extra={
+                  shown.base > 0 && (
+                    <SegmentedControl label="비교 기준" value={compareTo} onChange={setCompareTo} size="sm">
+                      <SegmentedControlItem value="prev" label={`수정본 ${shown.base}과 비교`} />
+                      <SegmentedControlItem value="original" label="원본과 비교" />
+                    </SegmentedControl>
+                  )
+                }
+              />
+            </VStack>
+            <VStack gap={4} style={{ flex: '1 1 300px', minWidth: 0 }}>
+              <Card padding={4}>
+                <VStack gap={3}>
+                  <Text as="h3" weight="bold">
+                    코멘트로 다시 고치기
+                  </Text>
+                  {comments.length ? (
+                    comments.map((c, i) => (
+                      <HStack key={i} gap={2} align="start">
+                        <VStack gap={0.5} style={{ flex: '1 1 auto', minWidth: 0 }}>
+                          <Text type="supporting" color="secondary" maxLines={2}>
+                            “{c.quote}”
+                          </Text>
+                          <Text type="supporting">{c.note}</Text>
+                        </VStack>
+                        <IconButton label="코멘트 지우기" variant="ghost" size="sm" icon={<XMarkIcon width={12} height={12} />} onClick={() => setComments(comments.filter((_, j) => j !== i))} />
+                      </HStack>
+                    ))
+                  ) : (
+                    <Text type="supporting" color="secondary">
+                      왼쪽 수정본에서 글을 드래그해 고르면 코멘트를 달 수 있습니다. '수정본만' 보기에서 고르면 더 정확합니다.
+                    </Text>
+                  )}
+                  <TextInput label="전체에 전할 말" isOptional value={note} onChange={setNote} placeholder="예: 문체를 더 간결하게" width="100%" />
+                  <EditorList editors={editors} onChange={setEditors} />
+                  <Button
+                    label={status === 'revising' ? '고치는 중…' : `수정본 ${shown.n}을 다시 고치기${comments.length ? ` · 코멘트 ${comments.length}개` : ''}`}
+                    variant="primary"
+                    width="100%"
+                    isLoading={status === 'revising'}
+                    isDisabled={status !== 'done' || (!comments.length && !note.trim()) || !editors.length}
+                    clickAction={doRefine}
+                  />
+                  {reviseError && <Banner status="error" title="고치지 못했습니다" description={reviseError} />}
+                </VStack>
+              </Card>
+              <AppliedList items={items} reviewers={info.reviewers} ids={shown.source === 'items' ? shown.itemIds : []} comments={shown.comments} />
+            </VStack>
+          </HStack>
+        ) : (
+          <>
+            {!reviewing && items.length > 0 && (
+              <HStack gap={3} align="center" wrap="wrap">
+                <SegmentedControl label="묶어 보기" value={view} onChange={setView} size="sm">
+                  <SegmentedControlItem value="reviewer" label="AI별" />
+                  <SegmentedControlItem value="severity" label="판정별" />
+                </SegmentedControl>
+                <SegmentedControl label="보여 줄 의견" value={filter} onChange={setFilter} size="sm">
+                  <SegmentedControlItem value="all" label="전체" />
+                  <SegmentedControlItem value="important" label="중요만" />
+                  <SegmentedControlItem value="common" label="공통 지적만" />
+                </SegmentedControl>
+                <span style={{ flexGrow: 1 }} />
+                <Text type="supporting" color="secondary">
+                  {picked.size}개 선택 · 전체 {items.length}개
+                </Text>
+              </HStack>
+            )}
+
+            {!reviewing && items.length > 0 && !filtered.length && (
+              <Text color="secondary" justify="center">
+                조건에 맞는 의견이 없습니다.
+              </Text>
+            )}
+
+            {!reviewing && view === 'severity' ? (
+              <ReviewItemsBySeverity items={filtered} reviewers={info.reviewers} selection={selection} />
+            ) : (
+              <Grid columns={{ minWidth: 360 }} gap={6} align="start">
+                {info.reviewers.map((r) => {
+                  const st = info.reviewerStatus[r.key!] ?? { state: 'pending' };
+                  const busy = st.state === 'running' || (st.state === 'pending' && status === 'reviewing');
+                  const mine = filtered
+                    .filter((it) => it.reviewer === r.key)
+                    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+                  return (
+                    <VStack key={r.key} gap={2}>
+                      <HStack gap={2} align="center">
+                        <AgentIcon id={r.agentId} name={r.label} size={28} />
+                        <Text weight="bold">
+                          {r.label} <Text color="secondary">· {r.persona?.name ?? '자유 관점'}</Text>
+                        </Text>
+                        <span style={{ flexGrow: 1 }} />
+                        {st.state === 'pending' && status === 'interrupted' ? (
+                          <Text type="supporting" color="secondary">멈춤</Text>
+                        ) : busy ? (
+                          <Spinner size="sm" label="검토 중" />
+                        ) : (
+                          <>
+                            <Text type="supporting" color="secondary">의견 {mine.length}개</Text>
+                            {!reviewing && <GroupToggle ids={mine.map((it) => it.id)} selection={selection} />}
+                          </>
+                        )}
+                      </HStack>
+                      {st.state === 'error' && (
+                        <Banner
+                          status={st.limited ? 'warning' : 'error'}
+                          title={st.limited ? '사용량 한도에 걸렸습니다' : '리뷰하지 못했습니다'}
+                          description={st.message}
+                          endContent={status === 'selecting' ? <RetryReviewer id={id} reviewer={r} limited={st.limited} /> : undefined}
+                        />
+                      )}
+                      {st.state === 'done' && st.empty && status === 'selecting' && (
+                        <Banner status="warning" title="의견을 읽지 못했습니다" description="AI가 정해진 형식으로 답하지 않았습니다." endContent={<RetryReviewer id={id} reviewer={r} />} />
+                      )}
+                      {busy &&
+                        [0, 1, 2].map((i) => (
+                          <Card key={i} padding={3}>
+                            <VStack gap={2}>
+                              <Skeleton width={80} height={20} index={i} />
+                              <Skeleton width="90%" height={8} index={i} />
+                              <Skeleton width="60%" height={8} index={i} />
+                            </VStack>
+                          </Card>
+                        ))}
+                      {mine.map((it) => (
+                        <ReviewItemCard key={it.id} item={it} reviewer={r} showReviewer={false} showSeverity selection={selection} />
+                      ))}
+                    </VStack>
+                  );
+                })}
+              </Grid>
+            )}
+
+            {!reviewing && (
+              <>
+                <Divider />
+                <Grid columns={{ minWidth: 300 }} gap={4} align="start">
+                  <TextInput label="수정할 때 추가로 전할 말" isOptional value={extra} onChange={setExtra} placeholder="예: 문체는 그대로 두고 표 형식은 유지해줘" />
+                  <EditorList editors={editors} onChange={setEditors} />
+                </Grid>
+                {reviseError && <Banner status="error" title="수정하지 못했습니다" description={reviseError} />}
+                <HStack gap={2}>
+                  {reselect && <Button label="취소" variant="secondary" size="lg" onClick={() => setReselect(false)} />}
+                  <Button
+                    label={
+                      status === 'revising'
+                        ? editors.length > 1
+                          ? `${editors.length}개 AI가 문서를 고치는 중…`
+                          : '문서를 고치는 중…'
+                        : `선택한 의견 ${picked.size}개로 ${editors.length > 1 ? `${editors.length}개 AI에게 ` : ''}수정하기`
+                    }
+                    variant="primary"
+                    size="lg"
+                    width="100%"
+                    clickAction={doRevise}
+                    isLoading={status === 'revising'}
+                    isDisabled={!picked.size || !editors.length || status === 'revising'}
+                  />
+                </HStack>
+              </>
+            )}
+          </>
+        )}
+      </VStack>
+      {shareSource && <ShareDialog isOpen={sharing} onOpenChange={setSharing} source={shareSource} />}
+    </Shell>
+  );
+}

@@ -1,0 +1,228 @@
+// 결과를 업무 도구로 내보내기: Confluence·Notion 페이지, Jira 티켓. 파일 내보내기는 화면마다 extraItems로 붙인다.
+import { useEffect, useState } from 'react';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { Text } from '@astryxdesign/core/Text';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import { Button } from '@astryxdesign/core/Button';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Selector } from '@astryxdesign/core/Selector';
+import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
+import { api, type IntegrationStatus } from '../api';
+import { useApp } from '../state';
+
+type Target = 'confluence' | 'notion' | 'jira';
+
+const NAMES: Record<Target, string> = { confluence: 'Confluence', notion: 'Notion', jira: 'Jira' };
+
+// 마지막으로 쓴 상위 페이지·프로젝트를 기억한다
+function remembered(key: string) {
+  try {
+    return localStorage.getItem(`grusoop.export.${key}`) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(`grusoop.export.${key}`, value);
+  } catch {
+    // 저장이 막혀 있으면 다음에 다시 입력한다
+  }
+}
+
+export function ExportMenu({
+  title,
+  markdown,
+  jiraItems,
+  jiraDescription = '',
+  extraItems = [],
+}: {
+  title: string;
+  markdown: string;
+  jiraItems?: string[];
+  jiraDescription?: string;
+  extraItems?: { label: string; onClick: () => void }[];
+}) {
+  const [target, setTarget] = useState<Target | null>(null);
+  return (
+    <>
+      <DropdownMenu
+        button={{ label: '내보내기', variant: 'secondary', size: 'sm' }}
+        hasChevron
+        items={[
+          ...extraItems,
+          { label: 'Confluence 페이지로', onClick: () => setTarget('confluence') },
+          { label: 'Notion 페이지로', onClick: () => setTarget('notion') },
+          ...(jiraItems?.length ? [{ label: '다음 할 일을 Jira 티켓으로', onClick: () => setTarget('jira') }] : []),
+        ]}
+      />
+      {target && (
+        <ExportDialog
+          target={target}
+          onClose={() => setTarget(null)}
+          title={title}
+          markdown={markdown}
+          jiraItems={jiraItems ?? []}
+          jiraDescription={jiraDescription}
+        />
+      )}
+    </>
+  );
+}
+
+function ExportDialog({
+  target,
+  onClose,
+  title: initialTitle,
+  markdown,
+  jiraItems,
+  jiraDescription,
+}: {
+  target: Target;
+  onClose: () => void;
+  title: string;
+  markdown: string;
+  jiraItems: string[];
+  jiraDescription: string;
+}) {
+  const { go } = useApp();
+  const [status, setStatus] = useState<IntegrationStatus | null>(null);
+  const [parentUrl, setParentUrl] = useState(() => remembered(target));
+  const [title, setTitle] = useState(initialTitle);
+  const [project, setProject] = useState(() => remembered('jira-project'));
+  const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
+  const [typeId, setTypeId] = useState('');
+  const [picked, setPicked] = useState(() => new Set(jiraItems.map((_, i) => i)));
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ label: string; url: string }[] | null>(null);
+
+  useEffect(() => {
+    api.integrations().then(setStatus).catch(() => setStatus({ atlassian: null, notion: null }));
+  }, []);
+
+  const configured = status && (target === 'notion' ? status.notion : status.atlassian);
+
+  async function loadTypes() {
+    setError(null);
+    try {
+      const list = await api.jiraIssueTypes(project);
+      setTypes(list);
+      setTypeId(list.find((t) => /task|작업/i.test(t.name))?.id ?? list[0]?.id ?? '');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function submit() {
+    setError(null);
+    try {
+      if (target === 'jira') {
+        const r = await api.exportJira({
+          projectKey: project,
+          issueTypeId: typeId,
+          items: jiraItems.filter((_, i) => picked.has(i)),
+          description: jiraDescription,
+        });
+        remember('jira-project', project);
+        setDone(r.created.map((c) => ({ label: `${c.key} ${c.summary}`, url: c.url })));
+      } else {
+        const r = await (target === 'notion' ? api.exportNotion : api.exportConfluence)({ parentUrl, title, markdown });
+        remember(target, parentUrl);
+        setDone([{ label: title, url: r.url }]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <Dialog isOpen onOpenChange={(open) => !open && onClose()} width={520}>
+      <DialogHeader title={target === 'jira' ? 'Jira 티켓 만들기' : `${NAMES[target]} 페이지로 내보내기`} onOpenChange={(open) => !open && onClose()} />
+      <VStack gap={4} paddingBlockStart={2}>
+        {status && !configured ? (
+          <Banner
+            status="info"
+            title={`${NAMES[target]} 연동이 아직 설정되지 않았습니다`}
+            description="설정 > 업무 도구 연동에서 토큰을 넣으면 바로 내보낼 수 있습니다."
+            endContent={
+              <Button
+                label="설정하러 가기"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  go('settings/integrations');
+                }}
+              />
+            }
+          />
+        ) : done ? (
+          <VStack gap={2}>
+            <Banner status="success" title={target === 'jira' ? `티켓 ${done.length}개를 만들었습니다` : '페이지를 만들었습니다'} />
+            {done.map((d) => (
+              <HStack key={d.url} gap={2} align="center">
+                <Text maxLines={1} style={{ flex: '1 1 auto', minWidth: 0 }}>
+                  {d.label}
+                </Text>
+                <Button label="열기" variant="secondary" size="sm" onClick={() => window.open(d.url, '_blank', 'noopener')} />
+              </HStack>
+            ))}
+          </VStack>
+        ) : target === 'jira' ? (
+          <>
+            <HStack gap={2} align="end">
+              <TextInput label="Jira 프로젝트 키" value={project} onChange={(v) => setProject(v.toUpperCase())} onEnter={loadTypes} placeholder="예: PLAN" width="100%" />
+              <Button label="이슈 유형 불러오기" variant="secondary" clickAction={loadTypes} isDisabled={!project.trim()} />
+            </HStack>
+            {types.length > 0 && <Selector label="이슈 유형" value={typeId} onChange={setTypeId} options={types.map((t) => ({ value: t.id, label: t.name }))} />}
+            <VStack gap={1.5}>
+              <Text color="secondary">만들 티켓 · 항목마다 하나씩</Text>
+              {jiraItems.map((item, i) => (
+                <CheckboxInput
+                  key={i}
+                  label={item}
+                  value={picked.has(i)}
+                  onChange={(on) =>
+                    setPicked((s) => {
+                      const n = new Set(s);
+                      if (on) n.add(i);
+                      else n.delete(i);
+                      return n;
+                    })
+                  }
+                />
+              ))}
+            </VStack>
+          </>
+        ) : (
+          <>
+            <TextInput
+              label={`상위 ${NAMES[target]} 페이지 링크`}
+              description="이 페이지 아래에 새 페이지로 만듭니다"
+              value={parentUrl}
+              onChange={setParentUrl}
+              placeholder={target === 'notion' ? 'https://www.notion.so/…' : 'https://팀이름.atlassian.net/wiki/spaces/…/pages/…'}
+              width="100%"
+            />
+            <TextInput label="새 페이지 제목" value={title} onChange={setTitle} width="100%" />
+          </>
+        )}
+        {error && <Banner status="error" title="내보내지 못했습니다" description={error} />}
+        {configured && !done && (
+          <HStack justify="end" gap={2}>
+            <Button label="취소" variant="secondary" onClick={onClose} />
+            <Button
+              label={target === 'jira' ? `티켓 ${picked.size}개 만들기` : '페이지 만들기'}
+              variant="primary"
+              clickAction={submit}
+              isDisabled={target === 'jira' ? !typeId || !picked.size : !parentUrl.trim() || !title.trim()}
+            />
+          </HStack>
+        )}
+      </VStack>
+    </Dialog>
+  );
+}

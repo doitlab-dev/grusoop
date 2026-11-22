@@ -1,0 +1,26 @@
+// 링크 공유: 앱(공유 창)과 공유 보기 화면(share.html)이 함께 쓰는 데이터 형태
+
+export type ShareKind = 'debate' | 'review';
+
+// private: 나만 (링크가 닫혀 있다) / link: 링크가 있는 모든 사용자
+export type ShareAccess = 'private' | 'link';
+
+// 공유 시점의 기록. 공유 서버에는 이 내용만 올라간다.
+export interface ShareSnapshot {
+  kind: ShareKind;
+  title: string;
+  meta: string;
+  data: Record<string, unknown>;
+}
+
+// 공유 보기 화면이 받는 내용
+export interface SharedRecord extends ShareSnapshot {
+  updatedAt: string;
+}
+
+// 앱이 로컬 서버에서 받는 공유 상태
+export interface ShareStatus {
+  access: ShareAccess;
+  link: string | null;
+  updatedAt: string | null;
+}

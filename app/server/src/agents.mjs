@@ -1,0 +1,797 @@
+// 이 PC에 설치된 AI CLI를 찾고, 대화 전용(도구 없음, 빈 임시 폴더)으로 실행한다.
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ROOT } from './store.mjs';
+import { SPECS } from './runner-specs.mjs';
+import { childEnv } from './env.mjs';
+
+const isWin = process.platform === 'win32';
+const catalog = JSON.parse(
+  await readFile(new URL('../../../design/agent-catalog.json', import.meta.url), 'utf8'),
+).agents;
+
+// 실제로 대화를 돌릴 수 있는 AI와 실행 방법
+const RUNNERS = {
+  claude: {
+    vendor: 'Anthropic',
+    account: '구독 계정 · Claude Code',
+    models: async () => [
+      { id: 'opus', label: 'Opus' },
+      { id: 'sonnet', label: 'Sonnet' },
+      { id: 'haiku', label: 'Haiku' },
+    ],
+    loginStatus: async () => {
+      const r = await exec('claude', ['auth', 'status'], { timeoutMs: 15000 });
+      try {
+        return JSON.parse(r.stdout).loggedIn ? 'ready' : 'login';
+      } catch {
+        return 'untested';
+      }
+    },
+    // 프롬프트는 stdin으로 전달. --tools "" 로 파일·명령 도구를 모두 끈다.
+    // 이미지가 있으면 stream-json으로 이미지와 글을 한 메시지에 담아 보낸다.
+    images: true,
+    command: (model, _tmp, images) => {
+      const base = ['-p', '--tools', '', '--no-session-persistence', ...(model ? ['--model', model] : [])];
+      if (!images.length) return { bin: 'claude', args: base };
+      return {
+        bin: 'claude',
+        args: [...base, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+        input: (prompt) =>
+          `${JSON.stringify({
+            type: 'user',
+            message: {
+              role: 'user',
+              content: [
+                ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.base64 } })),
+                { type: 'text', text: prompt },
+              ],
+            },
+          })}\n`,
+        parse: parseClaudeResult,
+      };
+    },
+    // 실시간 출력: stream-json으로 답이 쓰이는 대로 글자 조각(text_delta)을 받는다
+    live: (model, tmp, images) => {
+      const cmd = RUNNERS.claude.command(model, tmp, images);
+      const args = cmd.args.filter((a, i, all) => !(a === '--output-format' || all[i - 1] === '--output-format' || a === '--verbose'));
+      return {
+        ...cmd,
+        args: [...args, '--output-format', 'stream-json', '--verbose', '--include-partial-messages'],
+        parse: parseClaudeResult,
+        onLine: claudeLine(tmp),
+      };
+    },
+    // 쓰기 모드: 작업 폴더(cwd) 안에서만 파일을 읽고 쓴다. 셸 명령 도구는 주지 않고, 파일 수정은 자동 승인한다.
+    // Claude는 작업 폴더 밖의 읽기·쓰기를 승인 요청으로 막고, 대화 전용 실행에서는 그 요청이 거절된다.
+    // 세션을 남겨(--no-session-persistence 없음) 다음 메시지에서 --resume으로 이어 간다.
+    write: ({ model, tmp, images, resume, workdir }) => {
+      const cmd = RUNNERS.claude.command(model, tmp, images);
+      const args = cmd.args.filter((a, i, all) => !['--tools', '--no-session-persistence', '--output-format', '--verbose'].includes(a) && !['--tools', '--output-format'].includes(all[i - 1]));
+      return {
+        ...cmd,
+        args: [
+          ...args,
+          '--tools', 'Read,Write,Edit,Glob,Grep', '--permission-mode', 'acceptEdits',
+          '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+          ...(resume ? ['--resume', resume] : []),
+        ],
+        parse: parseClaudeResult,
+        onLine: claudeLine(workdir),
+      };
+    },
+  },
+  codex: {
+    vendor: 'OpenAI',
+    account: '구독 계정 · Codex (ChatGPT)',
+    // Codex는 모델 목록 명령이 없어서, Codex가 로그인 계정 기준으로 받아 둔 목록 파일을 읽는다
+    models: async () => {
+      const home = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex');
+      const listed = [];
+      try {
+        const cache = JSON.parse(await readFile(path.join(home, 'models_cache.json'), 'utf8'));
+        listed.push(
+          ...cache.models
+            .filter((m) => m.visibility === 'list')
+            .sort((a, b) => a.priority - b.priority)
+            .map((m) => ({ id: m.slug, label: m.display_name ?? m.slug })),
+        );
+      } catch {
+        // 목록 파일이 아직 없으면 Codex 기본 모델만 쓴다 (Codex를 한 번 실행하면 생긴다)
+      }
+      return [{ id: '', label: '기본 모델 (Codex 설정)' }, ...listed];
+    },
+    images: true,
+    command: (model, tmp, images) => ({
+      bin: 'codex',
+      args: [
+        'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral',
+        '--color', 'never', '-o', path.join(tmp, 'last.txt'),
+        ...(model ? ['-m', model] : []),
+        ...images.flatMap((img) => ['-i', img.path]),
+        '-',
+      ],
+      outputFile: 'last.txt',
+    }),
+    // 실시간 출력: --json으로 진행 단계(중간 메시지, 읽기 전용 명령 실행)를 받는다. 최종 답은 그대로 파일에서 읽는다.
+    live: (model, tmp, images) => {
+      const cmd = RUNNERS.codex.command(model, tmp, images);
+      return { ...cmd, args: [...cmd.args.slice(0, -1), '--json', '-'], onLine: codexLine(tmp) };
+    },
+    // 쓰기 모드: workspace-write 샌드박스로 작업 폴더(cwd) 안에만 쓸 수 있다. 네트워크는 기본으로 막혀 있다.
+    // 기본값은 임시 폴더(/tmp, $TMPDIR)에도 쓰게 두므로 그 예외를 끈다.
+    // 이어 가기(exec resume)는 --sandbox를 받지 않아 같은 설정을 -c로 준다.
+    // 셸이 쓰는 임시 파일(zsh의 heredoc 등)은 작업 폴더 안의 숨김 폴더(WORK_TMP)에 두게 한다.
+    // Codex는 명령을 실행할 때 환경변수를 골라 넘기므로 shell_environment_policy.set으로 준다.
+    write: ({ model, tmp, images, resume, workdir }) => ({
+      bin: 'codex',
+      args: [
+        'exec', ...(resume ? ['resume'] : []), '--skip-git-repo-check',
+        ...(resume ? ['-c', 'sandbox_mode=workspace-write'] : ['--sandbox', 'workspace-write', '--color', 'never']),
+        '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+        '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+        '-c', `shell_environment_policy.set.TMPDIR=${path.join(workdir, WORK_TMP)}`,
+        '-c', `shell_environment_policy.set.TMPPREFIX=${path.join(workdir, WORK_TMP, 'zsh')}`,
+        '--json', '-o', path.join(tmp, 'last.txt'),
+        ...(model ? ['-m', model] : []),
+        ...images.flatMap((img) => ['-i', img.path]),
+        ...(resume ? [resume] : []),
+        '-',
+      ],
+      outputFile: 'last.txt',
+      onLine: codexLine(workdir),
+    }),
+    loginStatus: async () => {
+      const r = await exec('codex', ['login', 'status'], { timeoutMs: 15000 });
+      return r.code === 0 && /logged in/i.test(r.stdout + r.stderr) ? 'ready' : 'login';
+    },
+  },
+  antigravity: {
+    vendor: 'Google',
+    account: '구독 계정 · Antigravity (Gemini, Claude 모델)',
+    models: async () => {
+      const r = await exec('agy', ['models'], { timeoutMs: 30000 });
+      return r.stdout
+        .split('\n')
+        .map((l) => l.split('\t'))
+        .filter((p) => p.length === 2)
+        .map(([id, label]) => ({ id: id.trim(), label: label.trim() }));
+    },
+    // agy는 로그인 상태 명령이 없어서, 로그인한 구글 계정이 적힌 파일로 확인한다
+    loginStatus: async () => {
+      try {
+        const accounts = JSON.parse(await readFile(path.join(os.homedir(), '.gemini', 'google_accounts.json'), 'utf8'));
+        return accounts.active ? 'ready' : 'login';
+      } catch {
+        return 'untested';
+      }
+    },
+    // 프롬프트는 stdin으로 전달(stream-json). 명령줄로 넘기면 Windows에서 줄바꿈과 따옴표가 깨진다.
+    command: (model) => ({
+      bin: 'agy',
+      args: [
+        '--sandbox', '--mode', 'plan', '--input-format', 'stream-json', '--output-format', 'stream-json',
+        ...(model ? ['--model', model] : []), '-p=',
+      ],
+      input: (prompt) => `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`,
+      parse: (stdout) => {
+        const result = stdout
+          .split('\n')
+          .map(parseLine)
+          .find((e) => e?.event === 'result')?.result;
+        if (result?.status === 'ERROR') throw new Error(result.error || 'Antigravity가 답하지 못했습니다.');
+        return result?.response ?? '';
+      },
+    }),
+  },
+  opencode: {
+    vendor: 'OpenCode',
+    account: '계정 없이 무료 모델 사용 가능',
+    models: async () => {
+      const r = await exec('opencode', ['models'], { timeoutMs: 30000 });
+      return r.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => /^[\w.-]+\/[\w.:-]+$/.test(l))
+        .map((id) => ({ id, label: id.replace(/^opencode\//, '') }));
+    },
+    // 프롬프트는 stdin으로 전달. 이미지는 임시 폴더에 둔 파일을 붙인다.
+    images: true,
+    command: (model, tmp, images) => ({
+      bin: 'opencode',
+      args: ['run', '--pure', '--dir', tmp, ...(model ? ['-m', model] : []), ...images.flatMap((img) => ['--file', img.path])],
+    }),
+  },
+};
+
+// 문서로 확인한 나머지 AI들: runner-specs.mjs의 항목으로 실행 방법을 만든다
+const PROMPT = '\u0000prompt\u0000';
+
+function specRunner(id, spec) {
+  return {
+    vendor: spec.vendor ?? null,
+    account: spec.account ?? null,
+    images: Boolean(spec.images),
+    experimental: true,
+    readonly: spec.readonly,
+    install: spec.install ?? null,
+    note: spec.note ?? null,
+    models: async () => {
+      if (!spec.models) return [{ id: '', label: '기본 모델' }];
+      const r = await exec(await binFor(id), spec.models, { timeoutMs: 30000 });
+      const listed = r.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !/\s/.test(l))
+        .map((m) => ({ id: m, label: m }));
+      return [{ id: '', label: '기본 모델' }, ...listed];
+    },
+    loginStatus: spec.login
+      ? async () => {
+          const r = await exec(await binFor(id), spec.login.args, { timeoutMs: 15000 });
+          return r.code === 0 && spec.login.ok.test(r.stdout + r.stderr) ? 'ready' : 'login';
+        }
+      : undefined,
+    command: (model, tmp, images) => {
+      const fill = (a) => a.replace('{tmp}', tmp);
+      // 모델·이미지 인자는 '{extra}' 자리, 없으면 질문 자리 바로 앞, 그것도 없으면 맨 끝에 넣는다
+      const extra = [
+        ...(model && spec.model ? spec.model.map((x) => x.replace('{model}', model)) : []),
+        ...(spec.images ? images.flatMap((img) => spec.images.map((x) => x.replace('{path}', img.path))) : []),
+      ];
+      const slot = spec.args.includes('{extra}') ? '{extra}' : spec.args.includes('{prompt}') ? '{prompt}' : null;
+      const args = [];
+      for (const a of spec.args) {
+        if (a === slot) args.push(...extra);
+        if (a === '{prompt}') args.push(PROMPT);
+        else if (a !== '{extra}') args.push(fill(a));
+      }
+      if (!slot) args.push(...extra);
+      return {
+        bin: binCache.get(id) ?? spec.bin,
+        args,
+        promptArg: args.includes(PROMPT),
+        parse: outputParser(spec.output),
+        env: spec.env,
+        // 실행 전에 임시 폴더에 둘 설정 파일 (도구를 끄는 설정 등)
+        files: spec.files,
+        // 마지막 답을 파일로 쓰는 CLI
+        outputFile: spec.outputFile,
+        // 줄마다 JSON이 오는 CLI는 실시간 출력에서 답 조각을 바로 꺼낸다
+        onLine: spec.output?.jsonl
+          ? (e, out) => {
+              const v = spec.output.jsonl(e);
+              if (typeof v === 'string' && v) spec.output.join ? out.delta(v) : out.replace(v);
+            }
+          : undefined,
+      };
+    },
+  };
+}
+
+function outputParser(output = 'text') {
+  if (output === 'text') return null;
+  // 글로 나오지만 앞뒤에 상태 줄이 섞이는 CLI는 text 함수로 걸러 낸다
+  if (output.text) return (stdout) => output.text(stdout);
+  if (output.json) {
+    return (stdout) => {
+      const start = stdout.indexOf('{');
+      const obj = start >= 0 ? parseLine(stdout.slice(start).trim()) : null;
+      return obj ? String(output.json(obj) ?? '') : '';
+    };
+  }
+  // 답이 여러 줄에 나뉘어 오면(join) 이어 붙이고, 아니면 마지막 값을 쓴다
+  return (stdout) => {
+    const parts = [];
+    for (const line of stdout.split('\n')) {
+      const e = parseLine(line.trim());
+      const v = e && output.jsonl(e);
+      if (typeof v === 'string' && v) parts.push(v);
+    }
+    return output.join ? parts.join('') : (parts.at(-1) ?? '');
+  };
+}
+
+for (const [id, spec] of Object.entries(SPECS)) if (!RUNNERS[id]) RUNNERS[id] = specRunner(id, spec);
+
+// 이 PC에서 찾은 실행 파일 이름 (cbc처럼 이름이 둘 이상인 AI가 있다)
+const binCache = new Map();
+
+async function binFor(id) {
+  if (binCache.has(id)) return binCache.get(id);
+  const entry = catalog.find((a) => a.id === id);
+  for (const bin of entry?.detect ?? []) {
+    if (await which(bin)) {
+      binCache.set(id, bin);
+      return bin;
+    }
+  }
+  return SPECS[id]?.bin ?? entry?.detect?.[0] ?? id;
+}
+
+// 쓰기 모드 CLI가 작업 폴더 안에 두는 임시 폴더 (점으로 시작해 파일 목록에는 보이지 않는다)
+export const WORK_TMP = '.grusoop-tmp';
+
+// 실행 기록에 보일 경로: 작업 폴더 안이면 폴더 기준 상대 경로로
+const shortPath = (p, dir) => (p && dir && path.resolve(p).startsWith(path.resolve(dir) + path.sep) ? path.relative(dir, p) : p ?? '');
+
+// Claude stream-json 한 줄: 답 글자, 생각, 파일 도구 사용, 세션 id
+function claudeLine(dir) {
+  return (e, out) => {
+    if (e.type === 'system' && e.subtype === 'init') {
+      out.session(e.session_id);
+      out.step('info', `세션 시작 · 모델 ${e.model}`);
+    } else if (e.type === 'stream_event') {
+      const ev = e.event;
+      if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') out.step('info', '생각하는 중');
+      // 긴 문서를 쓰는 동안은 글자가 흐르지 않으므로, 도구를 쓰기 시작했다고 먼저 알린다
+      else if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') out.step('info', `${ev.content_block.name} 준비 중…`);
+      else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') out.delta(ev.delta.text);
+      else if (ev.type === 'content_block_delta' && ev.delta?.type === 'thinking_delta') out.thought(ev.delta.thinking);
+    } else if (e.type === 'assistant') {
+      for (const c of e.message?.content ?? []) {
+        if (c.type !== 'tool_use') continue;
+        const target = c.input?.file_path ?? c.input?.pattern ?? c.input?.path ?? '';
+        out.step('tool', `${c.name} ${shortPath(target, dir)}`.trim());
+        // 다음 글자부터는 도구를 쓴 뒤의 답이다. 앞의 "~하겠습니다" 같은 말은 지운다.
+        out.replace('');
+      }
+    } else if (e.type === 'user') {
+      for (const c of e.message?.content ?? []) {
+        if (c.type === 'tool_result' && c.is_error) out.step('error', String(Array.isArray(c.content) ? c.content.map((x) => x.text ?? '').join(' ') : c.content).slice(0, 300));
+      }
+    } else if (e.type === 'result') out.step('info', `${e.is_error ? '실패' : '완료'} · ${(e.duration_ms / 1000).toFixed(1)}초`);
+  };
+}
+
+// Codex --json 한 줄: 중간 메시지, 명령 실행과 출력, 파일 변경, 생각, 스레드(세션) id
+function codexLine(dir) {
+  return (e, out) => {
+    const item = e.item;
+    if (e.type === 'thread.started') out.session(e.thread_id);
+    else if (e.type === 'item.started' && item?.type === 'command_execution') out.step('tool', `$ ${item.command}`);
+    else if (e.type === 'item.completed' && item?.type === 'command_execution') {
+      const output = String(item.aggregated_output ?? '').trim();
+      if (output) out.step('output', output.split('\n').slice(0, 20).join('\n'));
+      if (item.exit_code) out.step('info', `종료 코드 ${item.exit_code}`);
+    } else if (e.type === 'item.completed' && item?.type === 'file_change') {
+      for (const ch of item.changes ?? []) out.step('tool', `${ch.kind ?? 'edit'} ${shortPath(ch.path, dir)}`);
+    } else if (e.type === 'item.completed' && item?.type === 'reasoning') out.thought(`${item.text}\n`);
+    else if (e.type === 'item.completed' && item?.type === 'agent_message') out.replace(item.text);
+    else if (e.type === 'turn.completed') out.step('info', `완료 · 토큰 ${e.usage?.input_tokens ?? 0} 입력 / ${e.usage?.output_tokens ?? 0} 출력`);
+    else if (e.type === 'error' || e.type === 'turn.failed') out.step('error', e.message ?? e.error?.message ?? '실패');
+  };
+}
+
+function parseClaudeResult(stdout) {
+  const result = stdout
+    .split('\n')
+    .map(parseLine)
+    .find((e) => e?.type === 'result');
+  if (result?.is_error) throw new Error(result.result || 'Claude가 답하지 못했습니다.');
+  return result?.result ?? '';
+}
+
+function parseLine(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+// Windows는 npm으로 설치한 AI가 .cmd 파일이라 셸을 거쳐 실행한다. 셸은 인자를 그대로 이어 붙이므로
+// 빈 값이나 공백이 든 값(임시 폴더 경로 등)은 따옴표로 감싼다. 프롬프트는 인자가 아니라 stdin으로 보낸다.
+function winArg(a) {
+  return a === '' || /[\s"&|<>^()%!]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a;
+}
+
+// 프로그램을 끝낸다. Windows는 셸(cmd.exe)을 거쳐 실행하므로 셸만 끝내면 그 아래의 AI CLI가 남는다. 프로세스 트리째 끝낸다.
+function killTree(child) {
+  if (isWin && child.pid) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
+    return;
+  }
+  child.kill('SIGTERM');
+}
+
+// 지금 돌고 있는 AI CLI. 앱이 꺼질 때 남기지 않고 끝낸다 (남으면 다시 켠 앱과 같은 작업을 겹쳐서 한다).
+const running = new Set();
+
+export function stopAllAgents() {
+  for (const child of running) killTree(child);
+  running.clear();
+}
+
+// onStdout·onStderr: 출력이 오는 대로 받는다 (실시간 출력). signal: 중지하면 프로그램을 끝낸다.
+function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStderr, signal } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, isWin ? args.map(winArg) : args, { cwd, shell: isWin, windowsHide: true, env: childEnv(env) });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: String(err) });
+      return;
+    }
+    running.add(child);
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => killTree(child), timeoutMs);
+    const stop = () => killTree(child);
+    signal?.addEventListener('abort', stop, { once: true });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      onStdout?.(d);
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+      onStderr?.(d);
+    });
+    const done = (r) => {
+      running.delete(child);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      resolve(r);
+    };
+    child.on('error', (err) => done({ code: -1, stdout, stderr: stderr + String(err) }));
+    child.on('close', (code) => done({ code, stdout, stderr }));
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
+}
+
+async function which(bin) {
+  const r = await exec(isWin ? 'where' : 'which', [bin], { timeoutMs: 5000 });
+  return r.code === 0 ? r.stdout.split(/\r?\n/)[0].trim() : null;
+}
+
+// 도구를 막는 옵션이 없는 AI 중 사용자가 쓰겠다고 허용한 것
+const ALLOW_FILE = path.join(ROOT, 'agent-allow.json');
+const allowed = new Set(await readFile(ALLOW_FILE, 'utf8').then(JSON.parse).catch(() => []));
+
+export async function setAgentAllowed(agentId, on) {
+  if (on) allowed.add(agentId);
+  else allowed.delete(agentId);
+  await mkdir(path.dirname(ALLOW_FILE), { recursive: true });
+  await writeFile(ALLOW_FILE, JSON.stringify([...allowed], null, 2));
+}
+
+// 연결 테스트 결과는 파일에 남겨 앱을 다시 켜도 유지한다
+const TESTS_FILE = path.join(ROOT, 'agent-tests.json');
+const testResults = new Map(Object.entries(await readFile(TESTS_FILE, 'utf8').then(JSON.parse).catch(() => ({}))));
+
+// result가 없으면 기록을 지운다 (다시 로그인할 때)
+function recordTest(agentId, result) {
+  if (result) testResults.set(agentId, result);
+  else testResults.delete(agentId);
+  mkdir(path.dirname(TESTS_FILE), { recursive: true })
+    .then(() => writeFile(TESTS_FILE, JSON.stringify(Object.fromEntries(testResults), null, 2)))
+    .catch(() => {});
+}
+
+export async function detectAgents() {
+  return Promise.all(
+    catalog.map(async (a) => {
+      let found = null;
+      for (const bin of a.detect) {
+        found = await which(bin);
+        if (found) {
+          binCache.set(a.id, bin);
+          break;
+        }
+      }
+      const runner = RUNNERS[a.id];
+      // 도구를 막는 옵션이 문서에 없는 AI는 사용자가 허용해야 쓸 수 있다
+      const needsAllow = runner?.readonly === 'none' && !allowed.has(a.id);
+      let status = 'not-installed';
+      if (found) {
+        if (needsAllow) status = 'blocked';
+        else if (testResults.has(a.id)) status = testResults.get(a.id).ok ? 'ready' : 'error';
+        else if (runner.loginStatus) status = await runner.loginStatus();
+        else status = 'untested';
+      }
+      return {
+        id: a.id,
+        name: a.name,
+        cmd: a.detect[0],
+        homepage: a.homepage ?? null,
+        installed: Boolean(found),
+        runnable: !needsAllow,
+        experimental: Boolean(runner?.experimental),
+        readonly: runner?.readonly ?? 'flags',
+        allowed: allowed.has(a.id),
+        installable: !STORE_BUILD && Boolean(NPM_PACKAGES[a.id] || runner?.install),
+        images: Boolean(runner?.images),
+        writable: Boolean(runner?.write),
+        vendor: runner?.vendor ?? null,
+        account: runner?.account ?? null,
+        note: runner?.note ?? null,
+        status,
+        lastError: testResults.get(a.id)?.error ?? null,
+      };
+    }),
+  );
+}
+
+export async function listModels(agentId) {
+  const runner = RUNNERS[agentId];
+  if (!runner) return [];
+  try {
+    return await runner.models();
+  } catch {
+    return [];
+  }
+}
+
+// images: [{ name, mediaType, base64 }] — 화면 시안 등. 이미지를 못 보는 AI에게는 첨부 사실만 알린다.
+// onEvent: 실시간 출력을 받는다 (start, delta, replace, thought, step). signal: 중지하면 CLI를 끝내고 aborted 오류를 던진다.
+export async function runAgent(agentId, model, prompt, { images = [], onEvent, signal } = {}) {
+  return (await invoke(agentId, model, prompt, { images, onEvent, signal })).text;
+}
+
+// 쓰기 모드를 지원하는 AI (작업 폴더 안에서만 파일을 만들고 고친다)
+export function canWrite(agentId) {
+  return Boolean(RUNNERS[agentId]?.write);
+}
+
+// 터미널에서 대화형으로 실행할 명령. Claude·Codex는 채팅의 CLI 세션을 이어 가고,
+// 파일 수정은 작업 폴더 안으로 제한하는 옵션을 붙인다. 그 밖의 명령 실행은 CLI가 사용자에게 묻는다.
+// 나머지 AI는 실행 파일만 연다(그 CLI의 기본 권한 설정을 따른다).
+// resume: 이어 갈 세션 id · newSession: 새 세션에 쓸 id(Claude만) · continueLast: 이 폴더의 마지막 세션 이어 가기
+export async function terminalCommand(agentId, { model, resume, newSession, continueLast } = {}) {
+  if (agentId === 'claude') {
+    const session = resume ? ['--resume', resume] : continueLast ? ['--continue'] : newSession ? ['--session-id', newSession] : [];
+    return ['claude', ...session, '--permission-mode', 'acceptEdits', ...(model ? ['--model', model] : [])];
+  }
+  if (agentId === 'codex') {
+    const session = resume ? ['resume', resume] : continueLast ? ['resume', '--last'] : [];
+    return ['codex', ...session, '--sandbox', 'workspace-write', ...(model ? ['-m', model] : [])];
+  }
+  if (!RUNNERS[agentId]) throw new Error('알 수 없는 AI입니다.');
+  return [await binFor(agentId)];
+}
+
+// 쓰기 모드 실행: 작업 폴더(workdir)에서 CLI를 돌린다. resume: 이어 갈 CLI 세션 id.
+// 돌려주는 session은 다음 메시지에서 이어 갈 세션 id다.
+export function runWorkspaceAgent(agentId, model, prompt, { workdir, resume, images = [], onEvent, signal }) {
+  if (!canWrite(agentId)) throw new Error('이 AI는 파일 쓰기 모드를 지원하지 않습니다.');
+  return invoke(agentId, model, prompt, { images, onEvent, signal, workdir, resume });
+}
+
+async function invoke(agentId, model, prompt, { images = [], onEvent, signal, workdir, resume }) {
+  const runner = RUNNERS[agentId];
+  if (!runner) throw new Error(`${agentId}는 아직 연결을 지원하지 않습니다.`);
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'ai-council-'));
+  const started = Date.now();
+  try {
+    const attached = runner.images ? await writeImages(tmp, images) : [];
+    if (images.length && !runner.images) {
+      prompt += `\n\n(참고: 이미지 ${images.length}장(${images.map((i) => i.name).join(', ')})이 첨부되었지만 당신은 이미지를 볼 수 없습니다. 글로 된 내용만으로 판단하세요.)`;
+    }
+    if (runner.readonly === 'none' && !allowed.has(agentId)) throw new Error('이 AI는 설정에서 사용을 허용해야 쓸 수 있습니다.');
+    if (runner.experimental) await binFor(agentId);
+    const cmd = workdir
+      ? runner.write({ model, tmp, images: attached, resume, workdir })
+      : onEvent && runner.live
+        ? runner.live(model, tmp, attached)
+        : runner.command(model, tmp, attached);
+    let session = null;
+    let args = cmd.args;
+    let input = cmd.input ? cmd.input(prompt) : prompt;
+    if (cmd.promptArg) {
+      // 질문을 인자로 받는 CLI. Windows 명령줄은 줄바꿈을 담지 못해서, 질문을 파일로 두고 읽게 한다.
+      let arg = prompt;
+      if (isWin) {
+        await writeFile(path.join(tmp, 'request.md'), prompt);
+        arg = '지금 폴더의 request.md 파일에 요청 전체가 있습니다. 그 파일을 읽고 요청대로만 답하세요. 파일을 고치거나 명령을 실행하지 마세요.';
+      }
+      args = args.map((a) => (a === PROMPT ? arg : a));
+      input = undefined;
+    }
+    for (const [name, body] of Object.entries(cmd.files ?? {})) await writeFile(path.join(tmp, name), body);
+    onEvent?.({ type: 'start', command: showCommand(cmd, tmp, workdir) });
+    // 쓰기 모드는 화면이 없어도 출력에서 세션 id를 읽어야 하므로 늘 줄 단위로 읽는다
+    const live = onEvent || workdir ? liveOutput(cmd, onEvent ?? (() => {}), (id) => (session = id)) : {};
+    const r = await exec(cmd.bin, args, { input, cwd: workdir ?? tmp, env: cmd.env, signal, ...live });
+    if (signal?.aborted) {
+      const e = new Error('중지했습니다.');
+      e.aborted = true;
+      throw e;
+    }
+    let text = cmd.parse ? cmd.parse(r.stdout) : r.stdout;
+    if (cmd.outputFile) {
+      text = await readFile(path.join(tmp, cmd.outputFile), 'utf8').catch(() => '');
+    }
+    text = cleanOutput(text);
+    if (r.code !== 0 || !text) {
+      // 스택 줄('at …')은 빼고 사람이 읽을 오류 문장만 남긴다
+      const lines = (r.stderr || r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !/^at /.test(l));
+      const detail = lines.slice(-3).join(' ').slice(0, 500);
+      throw new Error(detail || `종료 코드 ${r.code}`);
+    }
+    // 토론·리뷰에서 한 번이라도 답했으면 연결된 것으로 본다
+    if (!testResults.get(agentId)?.ok) recordTest(agentId, { ok: true });
+    recordUsage(agentId, { ok: true, ms: Date.now() - started });
+    return { text, session };
+  } catch (err) {
+    if (err.aborted) throw err;
+    const limited = isLimitError(err.message);
+    recordUsage(agentId, { ok: false, ms: Date.now() - started, limited, error: err.message });
+    if (limited) {
+      const e = new Error(`사용량 한도에 걸렸습니다: ${err.message}`);
+      e.limited = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// 화면에 보여 줄 실행 명령. 질문 본문과 임시·작업 폴더 경로는 짧게 줄인다.
+function showCommand(cmd, tmp, workdir) {
+  const quote = (a) => (a === '' || /[\s"']/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
+  const short = (a) => (workdir ? a.split(workdir).join('<작업 폴더>') : a).split(tmp).join('<임시 폴더>');
+  const args = cmd.args.map((a) => (a === PROMPT ? '<질문>' : quote(short(a))));
+  return [cmd.bin, ...args].join(' ') + (cmd.promptArg ? '' : ' < 질문');
+}
+
+// 터미널 색 코드와 줄 덮어쓰기(\r)를 지운다
+const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/^.*\r(?!$)/, '');
+
+// 실시간 출력: CLI 출력을 줄 단위로 읽어 답 글자(delta·replace), 생각(thought), 실행 단계(step)로 나눠 보낸다.
+// 줄 해석 방법이 없는 CLI는 표준 출력을 그대로 답으로 흘려보낸다. 표준 오류 줄은 실행 기록에 남긴다.
+function liveOutput(cmd, onEvent, onSession) {
+  const out = {
+    session: (id) => id && onSession(id),
+    delta: (text) => onEvent({ type: 'delta', text }),
+    replace: (text) => onEvent({ type: 'replace', text }),
+    thought: (text) => onEvent({ type: 'thought', text }),
+    step: (kind, text) => onEvent({ type: 'step', kind, text }),
+  };
+  const byLine = (fn) => {
+    let rest = '';
+    return (chunk) => {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const l of lines) fn(l);
+    };
+  };
+  const onStderr = byLine((l) => {
+    const text = plain(l).trim();
+    if (text) out.step('stderr', text);
+  });
+  if (cmd.onLine) {
+    return {
+      onStdout: byLine((l) => {
+        const e = parseLine(l.trim());
+        if (e) cmd.onLine(e, out);
+      }),
+      onStderr,
+    };
+  }
+  if (!cmd.parse && !cmd.outputFile) return { onStdout: (chunk) => out.delta(plain(chunk)), onStderr };
+  return { onStderr };
+}
+
+async function writeImages(tmp, images) {
+  return Promise.all(
+    images.map(async (img, i) => {
+      const file = path.join(tmp, `image-${i + 1}${path.extname(img.name) || '.png'}`);
+      await writeFile(file, Buffer.from(img.base64, 'base64'));
+      return { ...img, path: file };
+    }),
+  );
+}
+
+// 구독 한도·요청 제한으로 실패했는지 (CLI마다 문구가 달라 흔한 표현으로 찾는다)
+export function isLimitError(message = '') {
+  return /rate.?limit|usage limit|limit reached|quota|too many requests|\b429\b|resource.?exhausted|credit balance|사용량|한도/i.test(message);
+}
+
+// AI별 사용 기록: 날짜별 호출 수, 실패 수, 걸린 시간, 마지막 한도 오류
+const USAGE_FILE = path.join(ROOT, 'usage.json');
+const usage = await readFile(USAGE_FILE, 'utf8').then(JSON.parse).catch(() => ({}));
+let usageTimer = null;
+
+function recordUsage(agentId, { ok, ms, limited = false, error }) {
+  const day = new Date().toISOString().slice(0, 10);
+  const a = (usage[agentId] ??= { days: {}, lastLimit: null });
+  const d = (a.days[day] ??= { calls: 0, failures: 0, ms: 0 });
+  d.calls += 1;
+  d.ms += ms;
+  if (!ok) d.failures += 1;
+  if (limited) a.lastLimit = { at: new Date().toISOString(), message: String(error ?? '').slice(0, 300) };
+  // 30일보다 오래된 날짜는 지운다
+  const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  for (const k of Object.keys(a.days)) if (k < cutoff) delete a.days[k];
+  clearTimeout(usageTimer);
+  usageTimer = setTimeout(() => {
+    mkdir(path.dirname(USAGE_FILE), { recursive: true })
+      .then(() => writeFile(USAGE_FILE, JSON.stringify(usage, null, 2)))
+      .catch(() => {});
+  }, 500);
+}
+
+export function usageSummary() {
+  const today = new Date().toISOString().slice(0, 10);
+  const weekAgo = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  return Object.entries(usage).map(([agentId, a]) => {
+    const week = Object.entries(a.days).filter(([k]) => k >= weekAgo).map(([, d]) => d);
+    const sum = (list, key) => list.reduce((n, d) => n + d[key], 0);
+    const weekCalls = sum(week, 'calls');
+    return {
+      agentId,
+      today: a.days[today]?.calls ?? 0,
+      week: weekCalls,
+      failures: sum(week, 'failures'),
+      avgSeconds: weekCalls ? Math.round(sum(week, 'ms') / weekCalls / 1000) : null,
+      lastLimit: a.lastLimit,
+    };
+  });
+}
+
+// 터미널 색상 코드 등 화면용 문자를 걷어낸다
+function cleanOutput(s) {
+  return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '').trim();
+}
+
+export async function testAgent(agentId, model) {
+  try {
+    const text = await runAgent(agentId, model, '연결 테스트입니다. "OK"라고만 답하세요.');
+    recordTest(agentId, { ok: true });
+    return { ok: true, reply: text.slice(0, 200) };
+  } catch (err) {
+    recordTest(agentId, { ok: false, error: err.message });
+    return { ok: false, error: err.message };
+  }
+}
+
+// 구독 로그인: CLI가 브라우저 로그인 창을 연다
+const LOGIN = {
+  codex: ['codex', ['login']],
+};
+
+export function startLogin(agentId) {
+  const entry = LOGIN[agentId];
+  if (!entry) return { ok: false, error: '이 AI는 아직 앱에서 로그인을 지원하지 않습니다. 해당 앱에서 직접 로그인해 주세요.' };
+  const child = spawn(entry[0], entry[1], { shell: isWin, detached: true, stdio: 'ignore' });
+  child.unref();
+  recordTest(agentId, null);
+  return { ok: true };
+}
+
+// Microsoft Store 버전(MSIX)은 AI를 직접 설치하지 않고 공식 설치 안내를 연다. 패키지 앱이 실행한 npm은 설치 위치가
+// 앱 전용 공간으로 바뀌어 앱 밖에서 보이지 않을 수 있고, Store 정책도 앱이 다른 프로그램을 설치하는 것을 막는다.
+// 데스크톱 앱이 Store 패키지로 실행되면 GRUSOOP_STORE=1을 넣어 준다.
+const STORE_BUILD = process.env.GRUSOOP_STORE === '1';
+
+// npm으로 설치할 수 있는 AI (패키지 이름을 확인한 것만)
+const NPM_PACKAGES = {
+  claude: '@anthropic-ai/claude-code',
+  codex: '@openai/codex',
+  opencode: 'opencode-ai',
+};
+
+export async function installAgent(agentId) {
+  const entry = catalog.find((a) => a.id === agentId);
+  if (STORE_BUILD) return { ok: false, manual: true, homepage: entry?.homepage ?? null };
+  const how = NPM_PACKAGES[agentId] ? { npm: NPM_PACKAGES[agentId] } : RUNNERS[agentId]?.install;
+  if (!how) return { ok: false, manual: true, homepage: entry?.homepage ?? null };
+  // npm, Homebrew, pip(x) 중 문서에 나온 방법으로 설치한다. 그 도구가 이 PC에 없으면 설치 안내 페이지를 연다.
+  const [bin, args] = how.npm
+    ? ['npm', ['install', '-g', how.npm]]
+    : how.brew
+      ? ['brew', ['install', how.brew]]
+      : (await which('pipx'))
+        ? ['pipx', ['install', how.pip]]
+        : ['pip3', ['install', '--user', how.pip]];
+  if (!(await which(bin))) return { ok: false, manual: true, homepage: entry?.homepage ?? null };
+  const r = await exec(bin, args, { timeoutMs: 600000 });
+  binCache.delete(agentId);
+  return r.code === 0 ? { ok: true } : { ok: false, error: (r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ') };
+}

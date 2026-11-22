@@ -1,0 +1,99 @@
+{
+  "name": "grusoop",
+  "productName": "Grusoop",
+  "version": "0.3.0",
+  "description": "여러 AI가 토론하고 문서를 리뷰하는 기획팀용 앱",
+  "author": "Grusoop",
+  "private": true,
+  "license": "MIT",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "prepare-app": "node scripts/prepare.mjs",
+    "dist:mac": "node scripts/dist-mac.mjs",
+    "dist:win": "npm run prepare-app && electron-builder --win zip --x64 --arm64 --publish never",
+    "dist:mac:unsigned": "npm run prepare-app && electron-builder --mac --arm64 --x64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false --publish never",
+    "publish": "node scripts/publish.mjs",
+    "dist:store": "node scripts/dist-store.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.2.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.grusoop.app",
+    "productName": "Grusoop",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "updater.mjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../server/package.json",
+        "to": "grusoop/app/server/package.json"
+      },
+      {
+        "from": "../server/src",
+        "to": "grusoop/app/server/src"
+      },
+      {
+        "from": "../server/node_modules",
+        "to": "grusoop/app/server/node_modules"
+      },
+      {
+        "from": "../web/dist",
+        "to": "grusoop/app/web/dist"
+      },
+      {
+        "from": "../../design/agent-catalog.json",
+        "to": "grusoop/design/agent-catalog.json"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Grusoop-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "notarize": true
+    },
+    "dmg": {
+      "title": "Grusoop ${version}"
+    },
+    "win": {
+      "target": "zip",
+      "icon": "build/icon.png",
+      "artifactName": "Grusoop-${version}-windows-${arch}.${ext}"
+    },
+    "appx": {
+      "applicationId": "Grusoop",
+      "displayName": "Grusoop",
+      "backgroundColor": "#FFFFFF",
+      "languages": [
+        "ko-KR"
+      ],
+      "showNameOnTiles": false
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://download.doitlab.dev/grusoop/mac"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
+}
