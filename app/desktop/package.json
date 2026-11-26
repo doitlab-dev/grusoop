@@ -1,8 +1,8 @@
 {
   "name": "grusoop",
   "productName": "Grusoop",
-  "version": "0.3.0",
-  "description": "여러 AI가 토론하고 문서를 리뷰하는 기획팀용 앱",
+  "version": "0.4.0",
+  "description": "여러 AI가 함께 토론하고 문서를 리뷰하는 데스크톱 앱",
   "author": "Grusoop",
   "private": true,
   "license": "MIT",
@@ -11,8 +11,8 @@
     "start": "electron .",
     "prepare-app": "node scripts/prepare.mjs",
     "dist:mac": "node scripts/dist-mac.mjs",
-    "dist:win": "npm run prepare-app && electron-builder --win zip --x64 --arm64 --publish never",
-    "dist:mac:unsigned": "npm run prepare-app && electron-builder --mac --arm64 --x64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false --publish never",
+    "dist:win": "npm run prepare-app && electron-builder --win zip --x64 --arm64 -c.directories.output=release/windows --publish never",
+    "dist:mac:unsigned": "npm run prepare-app && electron-builder --mac --arm64 --x64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false -c.directories.output=release/mac --publish never",
     "publish": "node scripts/publish.mjs",
     "dist:store": "node scripts/dist-store.mjs"
   },
@@ -44,7 +44,14 @@
       },
       {
         "from": "../server/node_modules",
-        "to": "grusoop/app/server/node_modules"
+        "to": "grusoop/app/server/node_modules",
+        "filter": [
+          "**/*",
+          "!**/{test,tests,__tests__}/**",
+          "!**/_rels/**",
+          "!**/*.{md,map}",
+          "!node-pty/{deps,src}/**"
+        ]
       },
       {
         "from": "../web/dist",

@@ -2,16 +2,17 @@ import express from 'express';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { detectAgents, installAgent, stopAllAgents, listModels, setAgentAllowed, startLogin, testAgent, usageSummary } from './agents.mjs';
-import { busyChats, resumeAfterRestart as resumeChats, chatFile, chatFiles, chatInfo, checkFolder, forgetChat, loadChat, openAppTerminal, openChatFolder, openChatTerminal, renameChat, runningChats, send, startChat, stopChat, WORKSPACE_DEFAULT } from './chat.mjs';
+import { busyChats, resumeAfterRestart as resumeChats, chatFile, chatFiles, chatInfo, checkFolder, forgetChat, loadChat, makeHandoffCopy, openAppTerminal, openChatFolder, openChatTerminal, renameChat, runHandoff, runningChats, send, setHandoffFolder, startChat, startDebateHandoff, startHandoff, stopChat, WORKSPACE_DEFAULT } from './chat.mjs';
 import { pickFolder } from './system.mjs';
 import { chatTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, streamTerminal, writeTerminal } from './terminal.mjs';
-import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, draftsFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
+import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debateContext, draftsFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
 import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
+import { busyIdeations, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, startIdeation } from './ideation.mjs';
 import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
 import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview } from './review.mjs';
 import { forgetShare, setShare, shareStatus } from './share.mjs';
-import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker, getPersonas, getSettings, getTemplates, imagePath, listHistory, renameHistory, savePersonas, saveSettings, saveTemplates } from './store.mjs';
+import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker, getPersonas, getSettings, getTemplates, imagePath, listHistory, renameHistory, savePersonas, saveSettings, saveTemplates, getRoles, saveRoles } from './store.mjs';
 
 const app = express();
 
@@ -42,10 +43,12 @@ app.get('/api/usage', wrap(async (_req, res) => res.json(usageSummary())));
 const withDefaults = (s) => ({ ...s, workspaceDefault: WORKSPACE_DEFAULT });
 app.get('/api/settings', wrap(async (_req, res) => res.json(withDefaults(await getSettings()))));
 app.put('/api/settings', wrap(async (req, res) => {
-  const { onboarded, mainAgent, workspaceRoot, agentView, agentViews, terminalIdleMinutes } = req.body ?? {};
+  const { onboarded, mainAgent, workspaceRoot, agentView, agentViews, terminalIdleMinutes, seenWhatsNew } = req.body ?? {};
   const view = (v) => (v === 'terminal' ? 'terminal' : 'chat');
   const patch = {};
   if (onboarded !== undefined) patch.onboarded = Boolean(onboarded);
+  // 새 기능 안내를 본 버전 (그 버전 안내는 다시 띄우지 않는다)
+  if (seenWhatsNew !== undefined) patch.seenWhatsNew = String(seenWhatsNew).slice(0, 20);
   if (mainAgent !== undefined) patch.mainAgent = mainAgent?.agentId ? { agentId: String(mainAgent.agentId), model: String(mainAgent.model ?? '') } : null;
   if (workspaceRoot !== undefined) patch.workspaceRoot = workspaceRoot ? await checkFolder(workspaceRoot) : null;
   if (agentView !== undefined) patch.agentView = view(agentView);
@@ -81,6 +84,12 @@ app.post('/api/export/jira', wrap(async (req, res) => res.json(await exportJira(
 
 // 관점(페르소나)
 app.get('/api/personas', wrap(async (_req, res) => res.json(await getPersonas())));
+app.get('/api/roles', wrap(async (_req, res) => res.json(await getRoles())));
+app.put('/api/roles', wrap(async (req, res) => {
+  if (!Array.isArray(req.body)) throw new Error('페르소나 목록이 올바르지 않습니다.');
+  await saveRoles(req.body);
+  res.json({ ok: true });
+}));
 app.put('/api/personas', wrap(async (req, res) => {
   await savePersonas(req.body);
   res.json({ ok: true });
@@ -112,6 +121,19 @@ app.post('/api/export/docx', wrap(async (req, res) => {
 }));
 
 // 토론
+// AI 아이데이션
+app.post('/api/ideations', wrap(async (req, res) => res.json({ id: (await startIdeation(req.body ?? {})).id })));
+app.get('/api/ideations/:id', wrap(async (req, res) => {
+  const s = await loadIdeation(req.params.id);
+  if (!s) return res.status(404).json({ error: '아이데이션을 찾을 수 없습니다.' });
+  res.json(ideationInfo(s));
+}));
+app.get('/api/ideations/:id/stream', async (req, res) => {
+  const s = await loadIdeation(req.params.id).catch(() => null);
+  if (!s) return res.status(404).end();
+  stream(s, req, res);
+});
+
 app.post('/api/debates', wrap(async (req, res) => res.json({ id: (await startDebate(req.body)).id })));
 app.get('/api/debates/:id/stream', async (req, res) => {
   const s = await loadDebate(req.params.id).catch(() => null);
@@ -139,6 +161,11 @@ app.post('/api/debates/:id/stop', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 app.post('/api/debates/:id/drafts', wrap(async (req, res) => res.json(await draftsFromDebate(req.params.id, req.body?.writers))));
+// 토론 이력과 결론을 새 CLI 채팅(또는 터미널)으로 넘긴다
+app.post('/api/debates/:id/handoff', wrap(async (req, res) => {
+  const ctx = await debateContext(req.params.id);
+  res.json({ id: (await startDebateHandoff(ctx, req.body ?? {})).id });
+}));
 app.post('/api/debates/:id/seat', wrap(async (req, res) => {
   const s = getDebate(req.params.id);
   if (!s) throw new Error('토론을 찾을 수 없습니다.');
@@ -179,9 +206,18 @@ app.post('/api/reviews/:id/refine', onReview((s, body) => refine(s, body)));
 app.post('/api/reviews/:id/choose', onReview((s, body) => choose(s, body)));
 app.post('/api/reviews/:id/discard', onReview((s) => discardCandidates(s)));
 app.post('/api/reviews/:id/retry', onReview((s, body) => retryReviewer(s, body.key, body.seat)));
+// 고른 의견을 새 CLI 채팅(또는 터미널)으로 넘긴다. 복사본은 채팅 화면에서 사용자가 확인한 뒤 만든다.
+app.post('/api/reviews/:id/handoff', wrap(async (req, res) => {
+  const s = await loadReview(req.params.id);
+  if (!s) throw new Error('리뷰를 찾을 수 없습니다.');
+  res.json({ id: (await startHandoff(s, req.body ?? {})).id });
+}));
 
 // AI 채팅
-app.post('/api/chats', wrap(async (req, res) => res.json({ id: (await startChat(req.body ?? {})).id })));
+app.post('/api/chats', wrap(async (req, res) => {
+  const { handoff, title, ...body } = req.body ?? {};
+  res.json({ id: (await startChat(body)).id });
+}));
 app.get('/api/chats/:id/stream', async (req, res) => {
   const s = await loadChat(req.params.id).catch(() => null);
   if (!s) return res.status(404).end();
@@ -206,6 +242,9 @@ const onChat = (fn) =>
     res.json((await fn(s, req)) ?? { ok: true });
   });
 app.post('/api/chats/:id/stop', onChat((s) => stopChat(s)));
+app.post('/api/chats/:id/handoff/folder', onChat((s, req) => setHandoffFolder(s, req.body?.folder)));
+app.post('/api/chats/:id/handoff/copy', onChat((s) => makeHandoffCopy(s)));
+app.post('/api/chats/:id/handoff/run', onChat((s, req) => runHandoff(s, req.body ?? {})));
 app.get('/api/chats/:id/files', onChat((s) => chatFiles(s)));
 app.get('/api/chats/:id/file', onChat((s, req) => chatFile(s, req.query.path)));
 app.post('/api/chats/:id/open-folder', onChat((s) => openChatFolder(s)));
@@ -244,7 +283,7 @@ app.post('/api/terms/:tid/kill', wrap(async (req, res) => {
 // 기록
 app.get('/api/history', wrap(async (_req, res) => {
   // 이어서 토론 중인 기록은 저장본 대신 진행 중 표시로 보여 준다
-  const running = [...runningDebates(), ...runningReviews(), ...runningChats()];
+  const running = [...runningDebates(), ...runningReviews(), ...runningChats(), ...runningIdeations()];
   const ids = new Set(running.map((h) => h.id));
   const saved = (await listHistory()).filter((h) => !ids.has(h.id));
   res.json([...running, ...saved].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
@@ -253,7 +292,7 @@ app.patch('/api/history/:id', wrap(async (req, res) => {
   const title = String(req.body?.title ?? '').trim();
   if (!title) throw new Error('이름을 입력하세요.');
   const saved = await renameHistory(req.params.id, title);
-  const live = renameDebate(req.params.id, title) || renameReview(req.params.id, title) || renameChat(req.params.id, title);
+  const live = renameDebate(req.params.id, title) || renameReview(req.params.id, title) || renameChat(req.params.id, title) || renameIdeation(req.params.id, title);
   if (!saved && !live) throw new Error('기록을 찾을 수 없습니다.');
   res.json({ ok: true });
 }));
@@ -261,6 +300,7 @@ app.delete('/api/history/:id', wrap(async (req, res) => {
   forgetDebate(req.params.id);
   forgetReview(req.params.id);
   forgetChat(req.params.id);
+  forgetIdeation(req.params.id);
   await deleteHistory(req.params.id);
   await forgetShare(req.params.id);
   res.json({ ok: true });
@@ -297,7 +337,7 @@ export function startServer(port) {
 
 // AI가 지금 일하고 있는 작업. 있으면 업데이트 팝업이 "끝나면 다시 시작"을 권한다.
 export function activeWork() {
-  return [...busyDebates().map((w) => ({ ...w, kind: 'debate' })), ...busyReviews().map((w) => ({ ...w, kind: 'review' })), ...busyChats().map((w) => ({ ...w, kind: 'chat' }))];
+  return [...busyDebates().map((w) => ({ ...w, kind: 'debate' })), ...busyReviews().map((w) => ({ ...w, kind: 'review' })), ...busyChats().map((w) => ({ ...w, kind: 'chat' })), ...busyIdeations().map((w) => ({ ...w, kind: 'ideation' }))];
 }
 
 // 업데이트로 다시 시작하기 직전: 진행 중인 작업과 보던 화면·창 위치를 적어 둔다

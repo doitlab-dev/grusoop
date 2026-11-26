@@ -1,10 +1,18 @@
-// 화면(app/web)이 앱 창 안에서 열렸는지 알 수 있게 하고, 창을 앞으로 가져오기, Dock 배지 숫자, 폴더 고르기, 앱 업데이트만 열어 준다
-const { contextBridge, ipcRenderer } = require('electron');
+// 화면(app/web)이 앱 창 안에서 열렸는지 알 수 있게 하고, 창을 앞으로 가져오기, Dock 배지 숫자, 폴더 고르기, 파일 경로, 앱 업데이트만 열어 준다
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('grusoop', {
   focus: () => ipcRenderer.send('grusoop:focus'),
   setBadge: (count) => ipcRenderer.send('grusoop:badge', Number(count) || 0),
   pickFolder: () => ipcRenderer.invoke('grusoop:pick-folder'),
+  // 사용자가 고른 파일의 경로 (리뷰한 원본 옆에 복사본을 만들 때). 경로를 모르면 빈 문자열
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
   update: {
     state: () => ipcRenderer.invoke('grusoop:update-state'),
     check: () => ipcRenderer.invoke('grusoop:update-check'),

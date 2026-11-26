@@ -1259,3 +1259,879 @@ button.side-link {
   gap: 6px;
   margin-top: 4px;
 }
+
+/* CLI 채팅 답: 카드 테두리 없이 본문처럼 흐르고, 마크다운 서식으로 보인다 (줄바꿈은 Markdown이 정한다) */
+.bubble.chat-md {
+  padding: 2px 0;
+  border: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.suggest-chip {
+  padding: 6px 12px;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  cursor: pointer;
+}
+
+.suggest-chip:hover {
+  border-color: #a1a1aa;
+}
+
+.bubble.chat-md pre {
+  overflow-x: auto;
+}
+
+/* 문서 리뷰에서 넘어온 작업 */
+.handoff-card {
+  padding: 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.handoff-items {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.handoff-items li + li {
+  margin-top: 4px;
+}
+
+/* 아이데이션: 고를 수 있는 아이디어 카드와 아래쪽 고정 막대 */
+.idea-card {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.idea-card:hover {
+  border-color: #a1a1aa;
+}
+
+.idea-card.on {
+  border-color: #111111;
+  box-shadow: 0 0 0 1px #111111;
+}
+
+.idea-bar {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+/* ── 작업실(CLI 채팅·터미널): 위 막대와 흰 패널 없이 한 화면. 채팅과 터미널은 같은 틀에서 가운데 내용만 바뀐다 ── */
+.shell.bare {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.main-bare {
+  min-height: 0;
+  background: #ffffff;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.ws {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-head {
+  position: relative;
+  flex: 0 0 auto;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px 0;
+}
+
+.ws-tools {
+  position: absolute;
+  right: 16px;
+  top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-toggle {
+  display: flex;
+  padding: 3px;
+  background: #f1f1f3;
+  border-radius: 9px;
+}
+
+.ws-toggle button {
+  width: 32px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #6b6b73;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ws-toggle button[aria-pressed='true'] {
+  background: #ffffff;
+  color: #18181b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.ws-icon {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #3f3f46;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ws-icon:hover,
+.ws-icon[aria-pressed='true'] {
+  background: #f1f1f3;
+}
+
+.ws-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ws-date {
+  flex: 0 0 auto;
+  text-align: center;
+  font-size: 12px;
+  color: #6b6b73;
+  padding: 6px 16px 0;
+}
+
+.ws-title {
+  color: #3f3f46;
+}
+
+.ws-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 0;
+}
+
+.ws-body > .work-folder {
+  position: static;
+  flex: 0 0 280px;
+  margin: 12px 16px 16px 0;
+  overflow-y: auto;
+}
+
+.ws-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px 24px 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-handoff {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 4px 2px 8px;
+}
+
+.ws-composer {
+  flex: 0 0 auto;
+  border: 1px solid #e4e4e7;
+  border-radius: 16px;
+  background: #ffffff;
+  padding: 12px 12px 8px;
+}
+
+.ws-composer:focus-within {
+  border-color: #a1a1aa;
+}
+
+.ws-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  outline: none;
+  resize: none;
+  padding: 0 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #18181b;
+}
+
+.ws-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ws-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.ws-perm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #6b6b73;
+}
+
+.ws-perm.on {
+  color: #166534;
+}
+
+.ws-hint {
+  font-size: 12px;
+  color: #6b6b73;
+}
+
+.ws-grow {
+  flex: 1 1 auto;
+}
+
+.ws-send {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: #18181b;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ws-send:disabled {
+  background: #d4d4d8;
+  cursor: default;
+}
+
+/* 맨 아래 상태 한 줄: 채팅·터미널 공통 */
+.ws-status {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 2px 4px 14px;
+  font-size: 12px;
+  color: #6b6b73;
+}
+
+.ws-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: #6b6b73;
+  cursor: pointer;
+}
+
+.ws-link:hover {
+  color: #18181b;
+  text-decoration: underline;
+}
+
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a1a1aa;
+}
+
+.ws-dot.running {
+  background: #16a34a;
+}
+
+.ws-dot.starting {
+  background: #d97706;
+}
+
+.ws-dot.error {
+  background: #dc2626;
+}
+
+/* 터미널: 흰 바탕에 녹아든다 */
+.ws-term {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-term .app-terminal {
+  flex: 1 1 auto;
+  min-height: 240px;
+  height: auto;
+  padding: 4px 0;
+  border-radius: 0;
+  background: #ffffff;
+  border-bottom: 1px solid #e4e4e7;
+}
+
+/* 새 채팅 빈 화면 */
+.ws-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding-bottom: 80px;
+}
+
+.ws-hello {
+  margin: 6px 0 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #18181b;
+}
+
+.ws-sub {
+  margin: 0;
+  font-size: 14px;
+  color: #6b6b73;
+}
+
+.ws-fresh-box {
+  width: 100%;
+  max-width: 760px;
+}
+
+.ws-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 760px;
+}
+
+/* 위 가운데 AI 알약과 고르는 창 */
+.seat-pill-wrap {
+  position: relative;
+}
+
+.seat-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 5px;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 14px;
+  color: #18181b;
+  cursor: pointer;
+}
+
+.seat-pill .agent-icon {
+  border-radius: 50%;
+}
+
+.seat-pill-model {
+  color: #6b6b73;
+}
+
+.seat-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: 460px;
+  max-width: calc(100vw - 40px);
+  padding: 12px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 대화: 내 말은 오른쪽 둥근 말풍선 */
+.ws-scroll .bubble.me {
+  padding: 10px 14px;
+  border-radius: 18px 18px 4px 18px;
+  background: #f1f1f3;
+  line-height: 1.6;
+}
+
+/* 넘어온 작업 카드: 테두리 없이 옅게 */
+.ws-handoff .handoff-card {
+  border: 0;
+  background: #fafafa;
+  border-radius: 12px;
+}
+
+.ws-status.ws-center {
+  justify-content: center;
+  padding-bottom: 0;
+}
+
+/* ── 새 기능 안내: 위는 3초짜리 동작 장면, 아래는 설명 ── */
+.wn-stage {
+  height: 240px;
+  background: #f6f6f7;
+  border-bottom: 1px solid #ececef;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 12px 12px 0 0;
+}
+
+.wn-body {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wn-dots {
+  display: flex;
+  gap: 6px;
+}
+
+.wn-dots button {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #d4d4d8;
+  cursor: pointer;
+}
+
+.wn-dots button[aria-current='true'] {
+  width: 18px;
+  border-radius: 4px;
+  background: #18181b;
+}
+
+.sc {
+  position: relative;
+  width: 460px;
+  height: 200px;
+  font-size: 12px;
+  color: #27272a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc *,
+  .sc *::before,
+  .sc *::after {
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* 1. 리뷰 → 원본 형식 그대로 */
+.sc-file {
+  position: absolute;
+  left: 10px;
+  top: 30px;
+  width: 170px;
+  padding: 12px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.sc-file-icon {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 10px;
+}
+
+.sc-lock {
+  font-weight: 400;
+  color: #15803d;
+}
+
+.sc-arrow {
+  position: absolute;
+  left: 196px;
+  top: 75px;
+  width: 50px;
+  height: 2px;
+  background: #a1a1aa;
+  transform-origin: left;
+  animation: sc-grow 3s infinite;
+}
+
+.sc-copy {
+  left: 262px;
+  width: 180px;
+  opacity: 0;
+  animation: sc-in 3s infinite;
+}
+
+.sc-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.sc-lines i {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: #e4e4e7;
+}
+
+.sc-edit {
+  animation: sc-mark 3s infinite;
+}
+
+.sc-edit2 {
+  width: 70%;
+  animation-delay: 0.25s;
+}
+
+.sc-done {
+  position: absolute;
+  left: 262px;
+  top: 168px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+  font-weight: 600;
+  opacity: 0;
+  animation: sc-late 3s infinite;
+}
+
+@keyframes sc-grow {
+  0%, 10% { transform: scaleX(0); }
+  30%, 100% { transform: scaleX(1); }
+}
+
+@keyframes sc-in {
+  0%, 25% { opacity: 0; transform: translateY(6px); }
+  40%, 100% { opacity: 1; transform: none; }
+}
+
+@keyframes sc-mark {
+  0%, 45% { background: #e4e4e7; }
+  60%, 100% { background: #fde68a; }
+}
+
+@keyframes sc-late {
+  0%, 70% { opacity: 0; transform: translateY(4px); }
+  82%, 100% { opacity: 1; transform: none; }
+}
+
+/* 2. 함께 발굴하기 */
+.sc-ideas {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.sc-col {
+  width: 130px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sc-ai {
+  font-weight: 700;
+  color: #52525b;
+}
+
+.sc-card {
+  padding: 8px 10px;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  background: #ffffff;
+  opacity: 0;
+  animation: sc-pop 3s infinite backwards;
+}
+
+.sc-pick {
+  animation-name: sc-pop-pick;
+}
+
+.sc-cta {
+  position: absolute;
+  right: 6px;
+  bottom: 0;
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: #18181b;
+  color: #ffffff;
+  font-weight: 600;
+  opacity: 0;
+  animation: sc-late 3s infinite;
+}
+
+@keyframes sc-pop {
+  0% { opacity: 0; transform: scale(0.9); }
+  12%, 100% { opacity: 1; transform: none; }
+}
+
+@keyframes sc-pop-pick {
+  0% { opacity: 0; transform: scale(0.9); }
+  12%, 55% { opacity: 1; transform: none; border-color: #e4e4e7; box-shadow: none; }
+  65%, 100% { opacity: 1; border-color: #18181b; box-shadow: 0 0 0 1px #18181b; }
+}
+
+/* 3. 페르소나 */
+.sc-persona {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  box-sizing: border-box;
+}
+
+.sc-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sc-chip {
+  width: 74px;
+  font-weight: 700;
+}
+
+.sc-select {
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.sc-roll > span {
+  display: flex;
+  flex-direction: column;
+  animation: sc-roll 3s infinite;
+}
+
+.sc-roll em {
+  height: 30px;
+  line-height: 30px;
+  font-style: normal;
+}
+
+.sc-roll-b {
+  animation-delay: 0.3s !important;
+}
+
+.sc-new {
+  opacity: 0;
+  animation: sc-late 3s infinite;
+}
+
+@keyframes sc-roll {
+  0%, 25% { transform: translateY(0); }
+  35%, 60% { transform: translateY(-30px); }
+  70%, 100% { transform: translateY(-60px); }
+}
+
+/* 4. 작업실: 채팅 ↔ 터미널 */
+.sc-ws {
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.sc-pill {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.sc-toggle {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: #f1f1f3;
+}
+
+.sc-toggle span {
+  width: 18px;
+  height: 14px;
+  border-radius: 4px;
+}
+
+.sc-t-chat {
+  animation: sc-on-first 3s infinite;
+}
+
+.sc-t-term {
+  animation: sc-on-second 3s infinite;
+}
+
+.sc-chat,
+.sc-term {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  top: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sc-chat {
+  animation: sc-first 3s infinite;
+}
+
+.sc-term {
+  font-family: ui-monospace, Menlo, monospace;
+  opacity: 0;
+  animation: sc-second 3s infinite;
+}
+
+.sc-ok {
+  color: #15803d;
+}
+
+.sc-me {
+  align-self: flex-end;
+  padding: 6px 10px;
+  border-radius: 12px 12px 3px 12px;
+  background: #f1f1f3;
+}
+
+.sc-ai-line {
+  height: 7px;
+  width: 80%;
+  border-radius: 4px;
+  background: #e4e4e7;
+}
+
+.sc-ai-line.short {
+  width: 50%;
+}
+
+.sc-input {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 12px;
+  height: 28px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+}
+
+@keyframes sc-first {
+  0%, 45% { opacity: 1; }
+  52%, 100% { opacity: 0; }
+}
+
+@keyframes sc-second {
+  0%, 48% { opacity: 0; }
+  56%, 100% { opacity: 1; }
+}
+
+@keyframes sc-on-first {
+  0%, 45% { background: #ffffff; }
+  52%, 100% { background: transparent; }
+}
+
+@keyframes sc-on-second {
+  0%, 48% { background: transparent; }
+  56%, 100% { background: #ffffff; }
+}

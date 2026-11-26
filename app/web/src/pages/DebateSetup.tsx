@@ -9,9 +9,9 @@ import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Banner } from '@astryxdesign/core/Banner';
 import { FileInput } from '@astryxdesign/core/FileInput';
 import { Card } from '@astryxdesign/core/Card';
-import { api, isImageFile, readFileBase64, toUploads, type Seat } from '../api';
+import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Seat } from '../api';
 import { Shell } from '../components/Shell';
-import { AgentModelPicker, SeatList, labelSeats } from '../components/SeatPicker';
+import { AgentModelPicker, SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { ImageAttach, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
@@ -31,6 +31,22 @@ export function DebateSetup() {
   const [images, setImages] = useState<File[]>([]);
   const [linked, setLinked] = useState<{ name: string; text: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [fromIdeas, setFromIdeas] = useState(false);
+
+  // 아이데이션에서 고른 아이디어로 시작: 주제와 참고자료를 채워 둔다
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(DEBATE_DRAFT_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(DEBATE_DRAFT_KEY);
+      const d = JSON.parse(raw) as { topic: string; context: string; name: string };
+      setTopic(d.topic);
+      setLinked([{ name: d.name, text: d.context }]);
+      setFromIdeas(true);
+    } catch {
+      // 넘겨받은 내용이 없거나 깨졌으면 빈 화면으로 시작한다
+    }
+  }, []);
 
   // 창에 끌어다 놓은 파일: 이미지는 화면 시안으로, 나머지는 참고자료로
   useDroppedFiles((dropped) => {
@@ -82,7 +98,7 @@ export function DebateSetup() {
   const calls = seats.length * rounds + 1 + (order === 'moderated' ? rounds - 1 : 0);
 
   return (
-    <Shell title="아이디어 토론" crumb="새 토론">
+    <Shell title="함께 생각하기" crumb="새 토론">
       <VStack gap={8}>
         <VStack gap={2} hAlign="center">
           <Text as="h1" type="display-1" weight="bold" justify="center">
@@ -97,6 +113,7 @@ export function DebateSetup() {
           <Banner status="warning" title="토론에 쓸 AI가 없습니다" description="AI 에이전트 화면에서 Claude, Codex, Antigravity, OpenCode 중 하나 이상을 연결하세요." />
         )}
 
+        {fromIdeas && <Banner status="info" title="아이데이션에서 고른 아이디어입니다" description="주제와 참고자료(고른 아이디어)를 채워 두었습니다. 필요하면 고친 뒤 토론을 시작하세요." />}
         <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
 
         <FileInput
@@ -169,7 +186,7 @@ export function DebateSetup() {
         {error && <Banner status="error" title="토론을 시작하지 못했습니다" description={error} />}
 
         <VStack gap={2}>
-          <Button label="토론 시작" variant="primary" size="lg" width="100%" clickAction={start} isDisabled={!topic.trim() || seats.length < 2 || !moderator} />
+          <Button label="토론 시작" variant="primary" size="lg" width="100%" clickAction={start} isDisabled={!topic.trim() || seats.length < 2 || !seatsReady(seats) || !moderator?.agentId} />
           <Text type="supporting" color="secondary" justify="center">
             진행 중에도 끼어들어 방향을 바꿀 수 있습니다.
           </Text>

@@ -7,9 +7,9 @@ Partner Center(https://partner.microsoft.com/dashboard)의 Grusoop 제출 화면
 
 | 할 일 | 어디서 | 상태 |
 |---|---|---|
-| Product identity 값 3개를 `build/store.json`에 넣기 | Partner Center > 제품 관리 > 제품 ID | 아직 |
-| Windows PC에서 `npm run dist:store`로 `.appx` 만들기 | `app/desktop` | 아직 |
-| 개인정보처리방침 공유 사이트에 배포 | `cd app/share && npm run deploy` | 아직 |
+| Product identity 값 3개를 `build/store.json`에 넣기 | Partner Center > 제품 관리 > 제품 ID | 완료 (Store ID 9MSPQDDHRG27) |
+| `.appx` 만들기 | GitHub > Actions > "Windows Store 패키지" > Run workflow (또는 Windows PC에서 `npm run dist:store`) | 완료 (0.3.0 게시, 2026-11-24) |
+| 개인정보처리방침 공유 사이트에 배포 | `cd app/share && npm run deploy` | 완료 |
 
 ## 1. 가격 및 사용 가능 여부
 
@@ -106,7 +106,8 @@ Microsoft Store 첫 출시 버전입니다.
 
 ### 스크린샷 (데스크톱, 1920×1080 PNG)
 
-`store/screenshots/`의 파일을 순서대로 올리고 설명(최대 200자)을 붙인다.
+**`store/promo/`의 홍보용 이미지를 순서대로 올리고** 설명(최대 200자)을 붙인다. 홍보용 이미지는 `store/screenshots/`의 앱 화면 위에 제목과 로고를 얹은 것이다.
+이미지 안의 문구를 바꾸려면 `store/make-promo.mjs`의 `SHOTS`를 고치고 `npx electron store/make-promo.mjs`(app/desktop에서)를 실행한다. 앱 화면을 다시 찍었다면 `screenshots/`의 파일을 같은 이름으로 바꾼 뒤 같은 명령을 실행한다.
 
 | 파일 | 설명 |
 |---|---|
@@ -140,11 +141,21 @@ AI CLI
 
 ### Store 로고 (선택)
 
-비워 두면 패키지 로고(`build/appx/`)를 쓴다. 따로 올리려면 `build/icon.png`(1024×1024)로 1:1 300×300 이상을 만든다.
+`store/logos/`의 파일을 칸에 맞춰 올린다 (`make-promo.mjs`가 함께 만든다).
+
+| 칸 | 파일 |
+|---|---|
+| 9:16 포스터 아트 (1440×2160) | `poster-1440x2160.png` |
+| 1:1 박스 아트 (2160×2160) | `box-2160x2160.png` |
+| 1:1 앱 타일 아이콘 300×300 | `tile-300x300.png` |
+| 1:1 150×150 | `tile-150x150.png` |
+| 1:1 71×71 | `tile-71x71.png` |
+
+Xbox에 내지 않으므로 포스터·박스 아트는 꼭 필요하지는 않지만, Windows Store도 검색 결과나 추천 영역에 이 이미지를 쓰므로 넣어 두는 편이 낫다.
 
 ## 5. 패키지
 
-- Windows에서 `npm run dist:store`를 실행해 만든 `release/Grusoop-<버전>-x64.appx`와 `release/Grusoop-<버전>-arm64.appx`를 둘 다 올린다.
+- GitHub Actions의 "Windows Store 패키지"를 실행하고(Actions 탭 > Run workflow), 끝나면 Artifacts의 `grusoop-store-appx`를 받는다. 안의 `Grusoop-<버전>-store-x64.appx`와 `-store-arm64.appx`를 둘 다 올린다. Windows PC에서 `npm run dist:store`로 만들어도 결과는 같다.
 - 패키지 버전은 `package.json`의 `version`을 따른다. 다시 제출할 때마다 버전을 올린다. Store는 같은 버전을 다시 받지 않는다.
 
 ## 6. 인증 참고 사항 (Notes for certification)

@@ -27,7 +27,7 @@ import {
 } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
-import { AgentModelPicker } from '../components/SeatPicker';
+import { AgentModelPicker, emptySeat, seatsReady } from '../components/SeatPicker';
 import { AppliedList, GroupToggle, ReviewItemCard, ReviewItemsBySeverity, type ItemSelection } from '../components/Views';
 import { ShareDialog, type ShareSource } from '../components/ShareDialog';
 import { CommentableDoc } from '../components/CommentableDoc';
@@ -35,6 +35,8 @@ import { CompareView } from '../components/CompareView';
 import { ExportMenu } from '../components/ExportMenu';
 import { ImageStrip } from '../components/Attachments';
 import { useApp, usableAgents } from '../state';
+import { chooseFolder, seatTag, viewFor, type AgentView } from '../api';
+import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 
 const SEVERITY_ORDER = { 중요: 0, 보통: 1, 제안: 2 } as const;
 const MAX_EDITORS = 3;
@@ -74,8 +76,7 @@ function EditorList({ editors, onChange }: { editors: Seat[]; onChange: (list: S
             variant="ghost"
             size="sm"
             onClick={() => {
-              const a = usable[editors.length % usable.length];
-              onChange([...editors, { agentId: a.id, model: '', label: a.name }]);
+              onChange([...editors, emptySeat()]);
             }}
           />
         </div>
@@ -107,7 +108,7 @@ function RetryReviewer({ id, reviewer, limited }: { id: string; reviewer: Seat; 
 }
 
 export function ReviewRoom({ id }: { id: string }) {
-  const { agents, refreshHistory } = useApp();
+  const { agents, refreshHistory, go, settings } = useApp();
   const usable = usableAgents(agents);
   const [info, setInfo] = useState<ReviewInfo | null>(null);
   const [missing, setMissing] = useState(false);
@@ -123,6 +124,10 @@ export function ReviewRoom({ id }: { id: string }) {
   const [reselect, setReselect] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [how, setHow] = useState<'cli' | 'text' | null>(null); // 수정 방식 (없으면 원본이 있을 때 CLI)
+  const [cliSeat, setCliSeat] = useState<Seat | null>(null);
+  const [cliMode, setCliMode] = useState<AgentView | null>(null);
+  const [cliFolder, setCliFolder] = useState<string | null>(null);
   const pickReady = useRef(false);
 
   // 이벤트가 올 때마다 서버의 리뷰 상태를 다시 읽는다 (여러 이벤트가 몰리면 한 번만)
@@ -198,14 +203,14 @@ export function ReviewRoom({ id }: { id: string }) {
 
   if (missing && !info) {
     return (
-      <Shell title="문서 리뷰">
+      <Shell title="함께 검토하기">
         <Banner status="warning" title="리뷰를 찾을 수 없습니다" description="삭제되었거나 이 PC에서 진행한 리뷰가 아닙니다. 지난 리뷰는 왼쪽 목록에서 열 수 있습니다." />
       </Shell>
     );
   }
   if (!info) {
     return (
-      <Shell title="문서 리뷰">
+      <Shell title="함께 검토하기">
         <HStack gap={2} align="center" justify="center">
           <Spinner size="sm" />
           <Text color="secondary">불러오는 중…</Text>
@@ -243,6 +248,37 @@ export function ReviewRoom({ id }: { id: string }) {
   }
 
   const doRevise = () => act(() => api.revise(id, { itemIds: [...picked], extra, editors }));
+
+  // CLI로 넘기기: 원본 파일이 있고 원래 형식대로 고칠 수 있는 형식일 때, 파일을 직접 고칠 수 있는 AI가 있으면
+  const writers = usable.filter((a) => a.writable);
+  const cliFormat = /\.(md|markdown|txt|csv|html?|docx|pptx|xlsx|hwpx)$/i.test(info.docName);
+  const cliBlocked = !info.source
+    ? '원본 파일이 없습니다(붙여넣은 글이나 링크). 글로 수정본을 만듭니다.'
+    : !cliFormat
+      ? `${info.docName.split('.').pop()?.toUpperCase()} 파일은 원래 형식대로 고치기 어렵습니다. 글로 수정본을 만듭니다.`
+      : !writers.length
+        ? '파일을 직접 고칠 수 있는 AI(Claude, Codex)가 연결되어 있지 않습니다.'
+        : null;
+  const method = cliBlocked ? 'text' : (how ?? 'cli');
+  const handSeat = cliSeat ?? (writers[0] ? { agentId: writers[0].id, model: '', label: writers[0].name } : null);
+  const handMode: AgentView = cliMode ?? (handSeat ? viewFor(settings, handSeat.agentId) : 'chat');
+  const originDir = info.sourcePath ? info.sourcePath.replace(/[\\/][^\\/]*$/, '') : null;
+  const handFolder = cliFolder ?? originDir;
+  const doHandoff = () =>
+    act(async () => {
+      if (!handSeat) return;
+      const r = await api.handoff(id, { itemIds: [...picked], extra, seat: handSeat, mode: handMode, folder: handFolder ?? undefined });
+      go(`chat/${r.id}`);
+    });
+  async function pickHandFolder() {
+    setError(null);
+    try {
+      const f = await chooseFolder('복사본을 만들 폴더를 고르세요');
+      if (f) setCliFolder(f);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
   const doRefine = () =>
     act(async () => {
       await api.refine(id, { base: shown?.n, comments, extra: note, editors });
@@ -265,7 +301,7 @@ export function ReviewRoom({ id }: { id: string }) {
 
   return (
     <Shell
-      title="문서 리뷰"
+      title="함께 검토하기"
       crumb={`${info.title} · ${step}`}
       wide
       actions={
@@ -448,7 +484,7 @@ export function ReviewRoom({ id }: { id: string }) {
                       <HStack gap={2} align="center">
                         <AgentIcon id={r.agentId} name={r.label} size={28} />
                         <Text weight="bold">
-                          {r.label} <Text color="secondary">· {r.persona?.name ?? '자유 관점'}</Text>
+                          {r.label} <Text color="secondary">· {seatTag(r)}</Text>
                         </Text>
                         <span style={{ flexGrow: 1 }} />
                         {st.state === 'pending' && status === 'interrupted' ? (
@@ -495,28 +531,68 @@ export function ReviewRoom({ id }: { id: string }) {
             {!reviewing && (
               <>
                 <Divider />
+                <VStack gap={2}>
+                  <SegmentedControl label="수정 방식" value={method} onChange={(v) => setHow(v as 'cli' | 'text')} size="sm">
+                    <SegmentedControlItem value="cli" label="CLI에서 원본 그대로 고치기" isDisabled={Boolean(cliBlocked)} />
+                    <SegmentedControlItem value="text" label="글로 수정본 만들기" />
+                  </SegmentedControl>
+                  <Text type="supporting" color="secondary">
+                    {method === 'cli'
+                      ? '원본은 그대로 두고, 원본 폴더에 복사본(_reviewed)을 만들어 CLI가 원래 형식 그대로 고칩니다. 리뷰 이력과 고른 의견은 작업실의 새 채팅으로 넘어갑니다.'
+                      : (cliBlocked ?? 'AI가 문서를 글(Markdown)로 다시 써서 수정본을 만듭니다. 여러 AI의 수정본을 비교하고, 코멘트로 다시 고치고, Word로 받을 수 있습니다.')}
+                  </Text>
+                </VStack>
                 <Grid columns={{ minWidth: 300 }} gap={4} align="start">
                   <TextInput label="수정할 때 추가로 전할 말" isOptional value={extra} onChange={setExtra} placeholder="예: 문체는 그대로 두고 표 형식은 유지해줘" />
-                  <EditorList editors={editors} onChange={setEditors} />
+                  {method === 'cli' && handSeat ? (
+                    <VStack gap={2}>
+                      <Text>수정 담당 AI</Text>
+                      <AgentModelPicker seat={handSeat} onChange={setCliSeat} labelPrefix="수정 담당" withPersona={false} onlyWritable />
+                      <SegmentedControl label="열기 방식" value={handMode} onChange={(v) => setCliMode(v as AgentView)} size="sm">
+                        <SegmentedControlItem value="chat" label="채팅" icon={<ChatBubbleOvalLeftEllipsisIcon width={16} height={16} />} />
+                        <SegmentedControlItem value="terminal" label="터미널" icon={<CommandLineIcon width={16} height={16} />} />
+                      </SegmentedControl>
+                      <HStack gap={1.5} align="center" wrap="wrap">
+                        <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip style={{ minWidth: 0, flex: '1 1 auto' }}>
+                          작업 폴더: {handFolder ? <span className="mono">{handFolder}</span> : '원본이 있던 곳을 몰라 폴더를 골라야 합니다'}
+                        </Text>
+                        <Button label={handFolder ? '다른 폴더' : '폴더 고르기'} variant="ghost" size="sm" clickAction={pickHandFolder} />
+                        {cliFolder && originDir && <Button label="원본 폴더로" variant="ghost" size="sm" onClick={() => setCliFolder(null)} />}
+                      </HStack>
+                    </VStack>
+                  ) : (
+                    <EditorList editors={editors} onChange={setEditors} />
+                  )}
                 </Grid>
-                {reviseError && <Banner status="error" title="수정하지 못했습니다" description={reviseError} />}
+                {reviseError && <Banner status="error" title={method === 'cli' ? 'CLI로 넘기지 못했습니다' : '수정하지 못했습니다'} description={reviseError} />}
                 <HStack gap={2}>
                   {reselect && <Button label="취소" variant="secondary" size="lg" onClick={() => setReselect(false)} />}
-                  <Button
-                    label={
-                      status === 'revising'
-                        ? editors.length > 1
-                          ? `${editors.length}개 AI가 문서를 고치는 중…`
-                          : '문서를 고치는 중…'
-                        : `선택한 의견 ${picked.size}개로 ${editors.length > 1 ? `${editors.length}개 AI에게 ` : ''}수정하기`
-                    }
-                    variant="primary"
-                    size="lg"
-                    width="100%"
-                    clickAction={doRevise}
-                    isLoading={status === 'revising'}
-                    isDisabled={!picked.size || !editors.length || status === 'revising'}
-                  />
+                  {method === 'cli' ? (
+                    <Button
+                      label={`선택한 의견 ${picked.size}개를 ${handSeat?.label ?? 'CLI'}에게 넘기기`}
+                      variant="primary"
+                      size="lg"
+                      width="100%"
+                      clickAction={doHandoff}
+                      isDisabled={(!picked.size && !extra.trim()) || !handSeat || !handFolder || status === 'revising'}
+                    />
+                  ) : (
+                    <Button
+                      label={
+                        status === 'revising'
+                          ? editors.length > 1
+                            ? `${editors.length}개 AI가 문서를 고치는 중…`
+                            : '문서를 고치는 중…'
+                          : `선택한 의견 ${picked.size}개로 ${editors.length > 1 ? `${editors.length}개 AI에게 ` : ''}수정본 만들기`
+                      }
+                      variant="primary"
+                      size="lg"
+                      width="100%"
+                      clickAction={doRevise}
+                      isLoading={status === 'revising'}
+                      isDisabled={!picked.size || !seatsReady(editors) || status === 'revising'}
+                    />
+                  )}
                 </HStack>
               </>
             )}

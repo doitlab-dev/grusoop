@@ -13,8 +13,9 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Switch } from '@astryxdesign/core/Switch';
 import { api, isImageFile, readFileBase64, REVIEW_DRAFT_KEY, toUploads, type Seat, type Template } from '../api';
+import { desktop } from '../desktop';
 import { Shell } from '../components/Shell';
-import { SeatList, labelSeats } from '../components/SeatPicker';
+import { SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { ImageAttach, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
@@ -108,22 +109,37 @@ export function ReviewSetup() {
     try {
       let docName = source === 'paste' && pastedName ? pastedName : '붙여넣은 문서';
       let docText = pasted;
+      // 원본 파일도 함께 남겨 둔다: 리뷰 뒤에 CLI가 이 파일의 복사본을 원래 형식 그대로 고친다
+      let original: { name: string; base64: string } | undefined;
+      let sourcePath: string | undefined;
       if (source === 'file' && file) {
         docName = file.name;
-        docText = (await api.parseFile(file.name, await readFileBase64(file))).text;
+        const base64 = await readFileBase64(file);
+        docText = (await api.parseFile(file.name, base64)).text;
+        original = { name: file.name, base64 };
+        sourcePath = desktop?.pathForFile?.(file) || undefined;
       }
       if (!docText.trim()) throw new Error('문서에서 읽을 수 있는 내용이 없습니다.');
       const name = (id: string) => usable.find((a) => a.id === id)?.name ?? id;
-      const { id } = await api.startReview({ docName, docText, request, reviewers: labelSeats(seats, name), images: await toUploads(images), divide });
+      const { id } = await api.startReview({
+        docName,
+        docText,
+        request,
+        reviewers: labelSeats(seats, name),
+        images: await toUploads(images),
+        divide,
+        source: original,
+        sourcePath,
+      });
       go(`review/${id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }
 
-  const ready = (source === 'file' ? !!file : !!pasted.trim()) && seats.length > 0;
+  const ready = (source === 'file' ? !!file : !!pasted.trim()) && seatsReady(seats);
   return (
-    <Shell title="문서 리뷰" crumb="새 리뷰">
+    <Shell title="함께 검토하기" crumb="새 리뷰">
       <VStack gap={8}>
         <VStack gap={2} hAlign="center">
           <Text as="h1" type="display-1" weight="bold" justify="center">
@@ -137,7 +153,7 @@ export function ReviewSetup() {
         {draft && (
           <Banner
             status="info"
-            title={draft.from === 'chat' ? 'CLI 채팅 작업 폴더의 문서입니다' : '토론 결론으로 만든 기획서 초안입니다'}
+            title={draft.from === 'chat' ? '작업실 작업 폴더의 문서입니다' : '토론 결론으로 만든 기획서 초안입니다'}
             description="아래 '붙여넣기'에 문서를 넣어 두었습니다. 필요하면 고친 뒤 리뷰를 시작하세요."
           />
         )}
@@ -164,7 +180,7 @@ export function ReviewSetup() {
           ) : source === 'file' ? (
             <FileInput
               label="리뷰할 문서"
-              description="DOCX, PDF, PPTX, XLSX, HWPX, MD. PPTX·XLSX·HWPX·PDF는 수정본이 DOCX나 Markdown으로 저장됩니다. HWP(구버전)는 HWPX나 PDF로 저장해 올려 주세요."
+              description="DOCX, PDF, PPTX, XLSX, HWPX, MD. 리뷰 뒤 Claude·Codex가 원본의 복사본을 원래 형식 그대로 고칩니다(PDF 제외). HWP(구버전)는 HWPX나 PDF로 저장해 올려 주세요."
               value={file}
               onChange={(v) => setFile(Array.isArray(v) ? v[0] ?? null : v)}
               accept={ACCEPT}

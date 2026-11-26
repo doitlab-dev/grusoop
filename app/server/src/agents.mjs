@@ -175,13 +175,14 @@ const RUNNERS = {
         '--sandbox', '--mode', 'plan', '--input-format', 'stream-json', '--output-format', 'stream-json',
         ...(model ? ['--model', model] : []), '-p=',
       ],
-      input: (prompt) => `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`,
+      // 그루숲은 Antigravity를 안전 모드로 돌려 명령 실행을 막는다. 명령을 시도하면 답 없이 끝나므로 처음부터 쓰지 말라고 일러 둔다.
+      input: (prompt) => `${JSON.stringify({ event: 'user', message: { content: `${AGY_NO_TOOLS}\n\n${prompt}` } })}\n`,
       parse: (stdout) => {
         const result = stdout
           .split('\n')
           .map(parseLine)
           .find((e) => e?.event === 'result')?.result;
-        if (result?.status === 'ERROR') throw new Error(result.error || 'Antigravity가 답하지 못했습니다.');
+        if (result?.status === 'ERROR') throw new Error(agyError(result.error) || 'Antigravity가 답하지 못했습니다.');
         return result?.response ?? '';
       },
     }),
@@ -303,12 +304,30 @@ async function binFor(id) {
   if (binCache.has(id)) return binCache.get(id);
   const entry = catalog.find((a) => a.id === id);
   for (const bin of entry?.detect ?? []) {
-    if (await which(bin)) {
-      binCache.set(id, bin);
-      return bin;
+    const found = await findBin(id, bin);
+    if (found.bin) {
+      binCache.set(id, found.bin);
+      return found.bin;
     }
   }
   return SPECS[id]?.bin ?? entry?.detect?.[0] ?? id;
+}
+
+// PATH에서 실행 파일을 찾는다. probe가 있는 AI는 같은 이름의 후보를 차례로 실행해 보고 진짜 CLI의 전체 경로를 쓴다.
+// { bin: 실행할 이름이나 경로 | null, fake: 안내만 띄우는 가짜 명령만 있었는지 }
+const probeCache = new Map();
+async function findBin(id, bin) {
+  const probe = SPECS[id]?.probe;
+  const paths = await whichAll(bin);
+  if (!probe) return { bin: paths.length ? bin : null, fake: false };
+  for (const p of paths) {
+    if (!probeCache.has(p)) {
+      const r = await exec(p, probe.args, { timeoutMs: 15000 });
+      probeCache.set(p, r.code === 0 && !probe.fake.test(r.stdout + r.stderr));
+    }
+    if (probeCache.get(p)) return { bin: p, fake: false };
+  }
+  return { bin: null, fake: paths.length > 0 };
 }
 
 // 쓰기 모드 CLI가 작업 폴더 안에 두는 임시 폴더 (점으로 시작해 파일 목록에는 보이지 않는다)
@@ -410,7 +429,7 @@ function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStde
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(bin, isWin ? args.map(winArg) : args, { cwd, shell: isWin, windowsHide: true, env: childEnv(env) });
+      child = spawn(isWin && /\s/.test(bin) && !bin.startsWith('"') ? `"${bin}"` : bin, isWin ? args.map(winArg) : args, { cwd, shell: isWin, windowsHide: true, env: childEnv(env) });
     } catch (err) {
       resolve({ code: -1, stdout: '', stderr: String(err) });
       return;
@@ -445,8 +464,14 @@ function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStde
 }
 
 async function which(bin) {
-  const r = await exec(isWin ? 'where' : 'which', [bin], { timeoutMs: 5000 });
-  return r.code === 0 ? r.stdout.split(/\r?\n/)[0].trim() : null;
+  return (await whichAll(bin))[0] ?? null;
+}
+
+// 같은 이름의 실행 파일이 PATH에 여럿이면 앞선 것부터 모두
+async function whichAll(bin) {
+  const r = await exec(isWin ? 'where' : 'which', isWin ? [bin] : ['-a', bin], { timeoutMs: 5000 });
+  if (r.code !== 0) return [];
+  return [...new Set(r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
 }
 
 // 도구를 막는 옵션이 없는 AI 중 사용자가 쓰겠다고 허용한 것
@@ -477,13 +502,17 @@ export async function detectAgents() {
   return Promise.all(
     catalog.map(async (a) => {
       let found = null;
+      let fake = false;
       for (const bin of a.detect) {
-        found = await which(bin);
-        if (found) {
-          binCache.set(a.id, bin);
+        const r = await findBin(a.id, bin);
+        fake ||= r.fake;
+        if (r.bin) {
+          found = r.bin;
+          binCache.set(a.id, r.bin);
           break;
         }
       }
+      if (!found) binCache.delete(a.id);
       const runner = RUNNERS[a.id];
       // 도구를 막는 옵션이 문서에 없는 AI는 사용자가 허용해야 쓸 수 있다
       const needsAllow = runner?.readonly === 'none' && !allowed.has(a.id);
@@ -509,7 +538,9 @@ export async function detectAgents() {
         writable: Boolean(runner?.write),
         vendor: runner?.vendor ?? null,
         account: runner?.account ?? null,
-        note: runner?.note ?? null,
+        note: fake
+          ? `PATH에 있는 ${a.detect[0]} 명령은 설치 안내만 띄우는 다른 프로그램의 명령이라 쓸 수 없습니다. ${STORE_BUILD ? '공식 안내대로' : '"설치"를 눌러'} 진짜 ${a.name} CLI를 설치하세요.`
+          : runner?.note ?? null,
         status,
         lastError: testResults.get(a.id)?.error ?? null,
       };
@@ -611,7 +642,7 @@ async function invoke(agentId, model, prompt, { images = [], onEvent, signal, wo
       // 스택 줄('at …')은 빼고 사람이 읽을 오류 문장만 남긴다
       const lines = (r.stderr || r.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !/^at /.test(l));
       const detail = lines.slice(-3).join(' ').slice(0, 500);
-      throw new Error(detail || `종료 코드 ${r.code}`);
+      throw new Error((agentId === 'antigravity' ? agyError(detail) : detail) || `종료 코드 ${r.code}`);
     }
     // 토론·리뷰에서 한 번이라도 답했으면 연결된 것으로 본다
     if (!testResults.get(agentId)?.ok) recordTest(agentId, { ok: true });
@@ -630,6 +661,16 @@ async function invoke(agentId, model, prompt, { images = [], onEvent, signal, wo
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+}
+
+const AGY_NO_TOOLS = '중요: 명령어 실행, 파일 읽기·쓰기, 웹 검색 같은 도구를 쓰지 마세요. 필요한 내용은 아래에 모두 있습니다. 아래 내용만 보고 바로 답하세요.';
+
+// Antigravity가 막힌 명령을 시도해 끝난 경우의 영어 오류를 알기 쉬운 문구로 바꾼다
+function agyError(message = '') {
+  if (/jetski|permission|dangerously|not allowed|denied|sandbox/i.test(message)) {
+    return 'Antigravity가 명령 실행을 시도해 답을 끝내지 못했습니다. 그루숲은 안전을 위해 AI의 명령 실행을 막아 둡니다. 다시 시도하거나 다른 AI로 바꿔 보세요.';
+  }
+  return message;
 }
 
 // 화면에 보여 줄 실행 명령. 질문 본문과 임시·작업 폴더 경로는 짧게 줄인다.
@@ -793,5 +834,8 @@ export async function installAgent(agentId) {
   if (!(await which(bin))) return { ok: false, manual: true, homepage: entry?.homepage ?? null };
   const r = await exec(bin, args, { timeoutMs: 600000 });
   binCache.delete(agentId);
+  probeCache.clear();
+  // 설치하기 전의 연결 테스트 결과(가짜 명령으로 실패한 것 등)는 지운다
+  if (r.code === 0) recordTest(agentId, null);
   return r.code === 0 ? { ok: true } : { ok: false, error: (r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ') };
 }

@@ -8,9 +8,10 @@ import { useApp } from '../state';
 import { UpdateToast } from './Update';
 
 const ACTIONS = [
-  { id: 'go:debate', label: '새 토론 시작', path: 'debate' },
-  { id: 'go:review', label: '새 문서 리뷰', path: 'review' },
-  { id: 'go:chat', label: '새 CLI 채팅', path: 'chat' },
+  { id: 'go:ideation', label: '함께 발굴하기 (새 아이데이션)', path: 'ideation' },
+  { id: 'go:debate', label: '함께 생각하기 (새 토론)', path: 'debate' },
+  { id: 'go:review', label: '함께 검토하기 (새 문서 리뷰)', path: 'review' },
+  { id: 'go:chat', label: '작업실 (새 CLI 채팅)', path: 'chat' },
   { id: 'go:', label: '홈', path: '' },
   { id: 'go:settings/agents', label: '설정 · AI 에이전트', path: 'settings/agents' },
   { id: 'go:settings/usage', label: '설정 · 사용량', path: 'settings/usage' },
@@ -18,7 +19,7 @@ const ACTIONS = [
   { id: 'go:settings/integrations', label: '설정 · 업무 도구 연동', path: 'settings/integrations' },
 ];
 
-const HISTORY_GROUP = { debate: '토론', review: '리뷰', chat: '채팅' } as const;
+const HISTORY_GROUP = { debate: '토론', review: '리뷰', chat: '채팅', ideation: '아이데이션' } as const;
 
 export function QuickJump() {
   const { history, go } = useApp();

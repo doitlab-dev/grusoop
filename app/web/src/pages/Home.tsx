@@ -6,7 +6,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Token } from '@astryxdesign/core/Token';
 import { Divider } from '@astryxdesign/core/Divider';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
-import { ChatBubbleLeftRightIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
+import { ChatBubbleLeftRightIcon, ChatBubbleOvalLeftEllipsisIcon, DocumentTextIcon, LightBulbIcon } from '@heroicons/react/24/outline';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
 import { useApp } from '../state';
@@ -24,17 +24,35 @@ export function Home() {
             무엇을 함께 논의할까요?
           </Text>
           <Text color="secondary" justify="center">
-            여러 AI에게 아이디어를 토론시키거나, 문서를 리뷰받으세요.
+            아이디어를 발굴하고, 여러 AI와 토론하고, 문서를 검토받고, 작업실에서 바로 고치세요.
           </Text>
         </VStack>
 
-        <Grid columns={{ minWidth: 280 }} gap={4}>
+        <Grid columns={{ minWidth: 240 }} gap={4}>
+          <Card padding={4}>
+            <VStack gap={3}>
+              <LightBulbIcon width={24} height={24} aria-hidden="true" />
+              <VStack gap={1}>
+                <Text as="h2" weight="bold">
+                  함께 발굴하기
+                </Text>
+                <Text type="supporting" color="secondary">
+                  아이디어가 없어도 됩니다. 주제만 적으면 여러 AI가 서로의 답을 보지 않고 각자 아이디어를 냅니다. 마음에 드는 카드를 골라 토론으로 넘기세요.
+                </Text>
+              </VStack>
+              <HStack gap={1.5} wrap="wrap">
+                <Token label="AI별 3~10개" size="sm" />
+                <Token label="페르소나" size="sm" />
+              </HStack>
+              <Button label="아이디어 발굴하기" variant="primary" width="100%" onClick={() => go('ideation')} />
+            </VStack>
+          </Card>
           <Card padding={4}>
             <VStack gap={3}>
               <ChatBubbleLeftRightIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
-                  아이디어 토론
+                  함께 생각하기
                 </Text>
                 <Text type="supporting" color="secondary">
                   주제를 던지면 AI들이 라운드를 돌며 의견을 내고 서로 반박합니다. 마지막에 사회자 AI가 합의점과 쟁점을 정리합니다.
@@ -43,7 +61,7 @@ export function Home() {
               <HStack gap={1.5} wrap="wrap">
                 <Token label="참가자 2~6명" size="sm" />
                 <Token label="라운드 선택" size="sm" />
-                <Token label="관점 지정" size="sm" />
+                <Token label="관점·페르소나" size="sm" />
               </HStack>
               <Button label="토론 시작하기" variant="primary" width="100%" onClick={() => go('debate')} />
             </VStack>
@@ -53,10 +71,10 @@ export function Home() {
               <DocumentTextIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
-                  문서 리뷰
+                  함께 검토하기
                 </Text>
                 <Text type="supporting" color="secondary">
-                  기획서·정책·보고서 같은 문서를 올리면 리뷰어 AI들이 동시에 검토합니다. 반영할 의견을 고르면 지정한 AI가 문서를 고쳐줍니다.
+                  기획서·정책·보고서 같은 문서를 올리면 리뷰어 AI들이 동시에 검토합니다. 반영할 의견을 고르면 원본은 그대로 두고 복사본을 원래 형식대로 고칩니다.
                 </Text>
               </VStack>
               <HStack gap={1.5} wrap="wrap">
@@ -65,6 +83,24 @@ export function Home() {
                 ))}
               </HStack>
               <Button label="문서 올리기" variant="primary" width="100%" onClick={() => go('review')} />
+            </VStack>
+          </Card>
+          <Card padding={4}>
+            <VStack gap={3}>
+              <ChatBubbleOvalLeftEllipsisIcon width={24} height={24} aria-hidden="true" />
+              <VStack gap={1}>
+                <Text as="h2" weight="bold">
+                  작업실
+                </Text>
+                <Text type="supporting" color="secondary">
+                  이 PC의 Claude·Codex와 대화하며 작업 폴더의 문서를 직접 만들고 고칩니다. 채팅과 터미널을 오가도 대화가 이어집니다.
+                </Text>
+              </VStack>
+              <HStack gap={1.5} wrap="wrap">
+                <Token label="채팅" size="sm" />
+                <Token label="터미널" size="sm" />
+              </HStack>
+              <Button label="작업실 열기" variant="primary" width="100%" onClick={() => go('chat')} />
             </VStack>
           </Card>
         </Grid>

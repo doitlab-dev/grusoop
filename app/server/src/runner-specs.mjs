@@ -342,6 +342,8 @@ Object.assign(SPECS, {
     model: ['--model', '{model}'],
     images: ['--attachment', '{path}'],
     install: { npm: '@github/copilot' },
+    // 다른 프로그램이 PATH에 '설치하라'는 안내만 띄우는 copilot 명령을 두는 경우가 있다. 진짜 CLI인지 버전으로 확인한다
+    probe: { args: ['--version'], fake: /Copilot CLI was not found|in a terminal to install it/i },
   },
   grok: {
     bin: 'grok',

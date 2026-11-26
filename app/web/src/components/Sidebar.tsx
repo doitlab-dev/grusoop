@@ -9,6 +9,7 @@ import {
   ChevronDoubleRightIcon,
   DocumentTextIcon,
   HomeIcon,
+  LightBulbIcon,
   Cog6ToothIcon,
   MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
@@ -21,12 +22,13 @@ const openQuickJump = () => window.dispatchEvent(new Event(QUICK_JUMP_EVENT));
 
 const NAV = [
   { path: '', label: '홈', wide: '홈', icon: HomeIcon },
-  { path: 'debate', label: '토론', wide: '새 토론', icon: ChatBubbleLeftRightIcon },
-  { path: 'review', label: '리뷰', wide: '새 문서 리뷰', icon: DocumentTextIcon },
-  { path: 'chat', label: '채팅', wide: '새 CLI 채팅', icon: ChatBubbleOvalLeftEllipsisIcon },
+  { path: 'ideation', label: '발굴', wide: '함께 발굴하기', icon: LightBulbIcon },
+  { path: 'debate', label: '생각', wide: '함께 생각하기', icon: ChatBubbleLeftRightIcon },
+  { path: 'review', label: '검토', wide: '함께 검토하기', icon: DocumentTextIcon },
+  { path: 'chat', label: '작업실', wide: '작업실', icon: ChatBubbleOvalLeftEllipsisIcon },
 ];
 
-const KIND_LABEL = { debate: '토론', review: '리뷰', chat: '채팅' } as const;
+const KIND_LABEL = { debate: '토론', review: '리뷰', chat: '채팅', ideation: '아이데이션' } as const;
 
 const COLLAPSED_KEY = 'grusoop.sidebarCollapsed';
 

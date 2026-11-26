@@ -12,32 +12,46 @@ import { AgentIcon } from './AgentIcon';
 
 const NO_PERSONA = '__none';
 
+// 고른 AI의 모델 목록. AI를 바꾸면 새 목록이 올 때까지 빈 목록이다 (앞 AI의 모델이 남아 보이지 않게)
 export function useModels(agentId: string) {
   const { models } = useApp();
-  const [list, setList] = useState<Model[]>([]);
+  const [got, setGot] = useState<{ agentId: string; list: Model[] }>({ agentId: '', list: [] });
   useEffect(() => {
     let alive = true;
-    if (agentId) models(agentId).then((m) => alive && setList(m));
+    if (agentId)
+      models(agentId)
+        .then((m) => alive && setGot({ agentId, list: m }))
+        .catch(() => alive && setGot({ agentId, list: [] }));
     return () => {
       alive = false;
     };
   }, [agentId, models]);
-  return list;
+  return got.agentId === agentId ? got.list : EMPTY_MODELS;
 }
+
+const EMPTY_MODELS: Model[] = [];
+
+// 모든 자리에 AI를 골랐는지 (추가한 자리는 'AI 에이전트 선택'으로 비어 있다)
+export const seatsReady = (seats: Seat[]) => seats.length > 0 && seats.every((s) => Boolean(s.agentId));
+
+// 새로 추가하는 자리: 앱이 아무 AI나 고르지 않고 사용자가 고르게 둔다
+export const emptySeat = (persona: Seat['persona'] = null): Seat => ({ agentId: '', model: '', label: '', persona });
 
 export function AgentModelPicker({
   seat,
   onChange,
   labelPrefix,
   withPersona = true,
+  onlyWritable = false,
 }: {
   seat: Seat;
   onChange: (seat: Seat) => void;
   labelPrefix: string;
   withPersona?: boolean;
+  onlyWritable?: boolean; // 파일을 직접 고칠 수 있는 AI만 (Claude, Codex)
 }) {
-  const { agents, personas, settings } = useApp();
-  const usable = usableAgents(agents);
+  const { agents, personas, roles, settings } = useApp();
+  const usable = usableAgents(agents).filter((a) => !onlyWritable || a.writable);
   const models = useModels(seat.agentId);
   const agent = usable.find((a) => a.id === seat.agentId);
 
@@ -56,8 +70,10 @@ export function AgentModelPicker({
         label={`${labelPrefix} AI`}
         isLabelHidden
         width="100%"
-        value={seat.agentId}
+        value={seat.agentId || undefined}
+        placeholder="AI 에이전트 선택"
         onChange={(agentId) => {
+          if (agentId === seat.agentId) return;
           const a = usable.find((x) => x.id === agentId);
           onChange({ ...seat, agentId, model: '', label: a?.name ?? agentId });
         }}
@@ -67,13 +83,24 @@ export function AgentModelPicker({
         label={`${labelPrefix} 모델`}
         isLabelHidden
         width="100%"
-        value={seat.model}
+        value={models.some((m) => m.id === seat.model) ? seat.model : undefined}
         onChange={(model) => onChange({ ...seat, model })}
         options={models.map((m) => ({ value: m.id, label: m.label }))}
-        placeholder="모델"
-        isLoading={!models.length}
+        placeholder={seat.agentId ? '모델 불러오는 중' : '모델'}
+        isDisabled={!seat.agentId}
+        isLoading={Boolean(seat.agentId) && !models.length}
         hasSearch={models.length > 8}
       />
+      {withPersona && (
+        <Selector
+          label={`${labelPrefix} 페르소나`}
+          isLabelHidden
+          width="100%"
+          value={seat.role?.id ?? NO_PERSONA}
+          onChange={(id) => onChange({ ...seat, role: roles.find((r) => r.id === id) ?? null })}
+          options={[{ value: NO_PERSONA, label: '페르소나 없음' }, ...roles.map((r) => ({ value: r.id, label: r.name, description: [r.title, r.tendency].filter(Boolean).join(' · ') }))]}
+        />
+      )}
       {withPersona && (
         <Selector
           label={`${labelPrefix} 관점`}
@@ -105,9 +132,8 @@ export function SeatList({
   const usable = usableAgents(agents);
 
   function add() {
-    const a = usable[seats.length % Math.max(usable.length, 1)];
-    if (!a) return;
-    onChange([...seats, { agentId: a.id, model: '', label: a.name, persona: personas[seats.length % Math.max(personas.length, 1)] ?? null }]);
+    if (!usable.length) return;
+    onChange([...seats, emptySeat(personas[seats.length % Math.max(personas.length, 1)] ?? null)]);
   }
 
   return (

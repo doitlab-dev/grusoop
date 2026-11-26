@@ -1,8 +1,9 @@
 // 문서 리뷰: 리뷰어들이 동시에 의견을 내고, 사용자가 고른 의견만 반영해 수정 담당 AI가 문서를 고친다.
 // 수정본은 버전으로 쌓이고, 수정본에 단 코멘트로 다시 고칠 수 있다. 수정 담당을 여럿 고르면 결과를 비교해 고른다.
+import path from 'node:path';
 import { runAgent } from './agents.mjs';
-import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
-import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, seatAgents } from './store.mjs';
+import { cleanDoc, createSession, emit, extractJson, revive } from './hub.mjs';
+import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide } from './store.mjs';
 
 const reviews = new Map();
 
@@ -55,6 +56,8 @@ export async function loadReview(id) {
     items: d.items ?? [],
     images: d.images ?? [],
     parts: d.parts ?? 1,
+    source: d.source ?? null,
+    sourcePath: d.sourcePath ?? null,
     versions: versionsOf(d),
     candidates: null,
     status: 'done',
@@ -81,7 +84,7 @@ export function reviewInfo(s) {
     if (e.type === 'revise-error') reviseError = e.message;
     if (e.type === 'revise-start' || e.type === 'revised' || e.type === 'candidates') reviseError = null;
   }
-  const { docName, docText, request, reviewers, items, versions = [], candidates = null, status, createdAt, images = [], parts = 1 } = s;
+  const { docName, docText, request, reviewers, items, versions = [], candidates = null, status, createdAt, images = [], parts = 1, source = null, sourcePath = null } = s;
   return {
     id: s.id,
     title: s.title ?? docName,
@@ -96,6 +99,9 @@ export function reviewInfo(s) {
     createdAt,
     images,
     parts,
+    // 원본 파일이 남아 있으면 CLI로 넘겨 원래 형식 그대로 고칠 수 있다
+    source: source ? { name: source.name, size: source.size } : null,
+    sourcePath,
     reviewerStatus,
     reviseError,
   };
@@ -142,7 +148,8 @@ export function forgetReview(id) {
 }
 
 // divide: 긴 문서를 나눈 부분들을 리뷰어에게 나눠 맡긴다 (꺼져 있으면 모든 리뷰어가 모든 부분을 본다)
-export async function startReview({ docName, docText, request = '', reviewers, images = [], divide = false }) {
+// source: 올린 원본 파일({ name, base64 }), sourcePath: 데스크톱 앱에서 그 파일이 있던 경로. 둘 다 없으면(붙여넣은 글, 링크) 글로만 고친다.
+export async function startReview({ docName, docText, request = '', reviewers, images = [], divide = false, source, sourcePath }) {
   if (!docText?.trim()) throw new Error('리뷰할 문서 내용이 없습니다.');
   if (!reviewers?.length) throw new Error('리뷰어를 1명 이상 선택하세요.');
   const session = createSession('review', {
@@ -158,6 +165,8 @@ export async function startReview({ docName, docText, request = '', reviewers, i
     status: 'reviewing',
   });
   session.images = await saveImages(session.id, images);
+  session.source = source?.base64 ? await saveSource(session.id, source) : null;
+  session.sourcePath = session.source && typeof sourcePath === 'string' && path.isAbsolute(sourcePath) ? sourcePath : null;
   reviews.set(session.id, session);
   launch(session);
   return session;
@@ -253,7 +262,7 @@ function reviewPrompt(session, r, part, total) {
   const split = total > 1;
   return [
     '당신은 기획 문서를 검토하는 리뷰어입니다.',
-    r.persona ? `당신의 관점: ${r.persona.name} — ${r.persona.description}` : '',
+    seatGuide(r),
     session.request ? `작성자의 요청: ${session.request}` : '',
     session.images?.length ? `화면 시안 등 이미지 ${session.images.length}장이 함께 첨부되어 있습니다. 문서 내용과 이미지가 어긋나는 곳도 찾아 주세요.` : '',
     split ? `\n문서가 길어 ${total}부분으로 나눠 검토합니다. 아래 목차로 전체 구조를 참고하고, 지금 받은 부분만 검토하세요.\n[문서 목차]\n${outline(session.docText)}` : '',
@@ -343,6 +352,8 @@ export function retryReviewer(session, key, seat) {
 const EDIT_RULES = [
   '\n규칙:',
   '- 수정된 문서 전체를 마크다운으로만 출력하세요. 설명이나 인사말은 쓰지 마세요.',
+  '- 문서를 코드 블록(```)으로 감싸지 마세요. 표 칸 안에 <br> 같은 HTML 태그를 쓰지 말고, 줄을 나눠야 하면 표 밖에 목록으로 쓰세요.',
+  '- 변경 이력이나 수정 요약을 문서에 덧붙이지 마세요. 내용 없는 글머리표(-)를 남기지 마세요.',
   '- 요청과 관계없는 부분은 원문 그대로 두세요.',
   '- 정책 결정이 필요한 값(횟수, 기간, 금액 등)은 지어내지 말고 [대괄호]로 비워 두세요.',
 ];
@@ -412,7 +423,7 @@ function produce(session, { seats, prompt, version, fallback }) {
     const results = await Promise.all(
       editors.map(async (editor) => {
         try {
-          return { editor, text: stripFence(await runAgent(editor.agentId, editor.model, prompt, { images })) };
+          return { editor, text: cleanDoc(await runAgent(editor.agentId, editor.model, prompt, { images })) };
         } catch (err) {
           return { editor, error: err.message, limited: Boolean(err.limited) };
         }
@@ -470,6 +481,8 @@ async function addVersion(session, v) {
       request: session.request,
       images: session.images ?? [],
       parts: session.parts ?? 1,
+      source: session.source ?? null,
+      sourcePath: session.sourcePath ?? null,
       reviewers: session.reviewers,
       items: session.items,
       versions: session.versions,

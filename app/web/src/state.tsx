@@ -1,6 +1,6 @@
 // 화면 전체가 함께 쓰는 상태: 앱 설정(메인 AI), 감지된 AI, 관점 목록, 모델 목록 캐시, 지난 기록, 화면 주소(#/...)
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, type Agent, type AppSettings, type HistoryEntry, type Model, type Notice, type Persona } from './api';
+import { api, type Agent, type AppSettings, type HistoryEntry, type Model, type Notice, type Persona, type Role } from './api';
 import { desktop } from './desktop';
 import { readPref } from './prefs';
 
@@ -11,6 +11,8 @@ interface AppState {
   refreshAgents: () => Promise<void>;
   personas: Persona[];
   setPersonas: (list: Persona[]) => Promise<void>;
+  roles: Role[]; // 페르소나
+  setRoles: (list: Role[]) => Promise<void>;
   models: (agentId: string) => Promise<Model[]>;
   history: HistoryEntry[];
   refreshHistory: () => void;
@@ -36,6 +38,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [detected, setDetected] = useState<Agent[] | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [personas, setPersonaState] = useState<Persona[]>([]);
+  const [roles, setRoleState] = useState<Role[]>([]);
   const [route, setRoute] = useState(parseHash);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const modelCache = useRef(new Map<string, Promise<Model[]>>());
@@ -67,6 +70,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     api.settings().then(setSettings).catch(() => setSettings({ onboarded: true, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30 }));
     refreshAgents();
     api.personas().then(setPersonaState);
+    api.roles().then(setRoleState).catch(() => {});
     refreshHistory();
     // 토론·리뷰를 시작하면 방 화면으로 옮겨 가므로, 화면이 바뀔 때도 목록을 다시 읽는다
     const onHash = () => {
@@ -126,6 +130,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return p;
   }, []);
 
+  const setRoles = useCallback(async (list: Role[]) => {
+    await api.saveRoles(list);
+    setRoleState(list);
+  }, []);
+
   const setPersonas = useCallback(async (list: Persona[]) => {
     await api.savePersonas(list);
     setPersonaState(list);
@@ -136,7 +145,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <Ctx.Provider value={{ settings, saveSettings, agents, refreshAgents, personas, setPersonas, models, history, refreshHistory, route, go, notices, dismissNotice }}>
+    <Ctx.Provider value={{ settings, saveSettings, agents, refreshAgents, personas, setPersonas, roles, setRoles, models, history, refreshHistory, route, go, notices, dismissNotice }}>
       {children}
     </Ctx.Provider>
   );

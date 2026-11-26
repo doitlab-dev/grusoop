@@ -11,6 +11,7 @@ const HISTORY = path.join(ROOT, 'history');
 const PERSONAS = path.join(ROOT, 'personas.json');
 const LIVE = path.join(ROOT, 'live');
 const TEMPLATES = path.join(ROOT, 'templates.json');
+const ROLES = path.join(ROOT, 'roles.json');
 const IMAGES = path.join(ROOT, 'images');
 const INTEGRATIONS = path.join(ROOT, 'integrations.json');
 const SETTINGS = path.join(ROOT, 'settings.json');
@@ -57,6 +58,50 @@ export async function getPersonas() {
 export async function savePersonas(list) {
   await mkdir(ROOT, { recursive: true });
   await writeFile(PERSONAS, JSON.stringify(list, null, 2));
+}
+
+// 페르소나: 참가자·리뷰어가 어떤 역할과 성향으로 판단하는지 (관점은 '무엇을 중심으로', 페르소나는 '누구로서')
+const role = (id, name, title, expertise, tendency, guide = '') => ({ id, name, title, career: '', expertise, tendency, guide });
+const DEFAULT_ROLES = [
+  role('ceo', 'CEO', '대표', '사업 전략, 투자 우선순위', '큰 그림과 회사 목표에 맞는지를 먼저 보고, 하지 않을 일을 분명히 정한다.'),
+  role('cfo', 'CFO', '재무 책임자', '비용, 수익 구조, 손익', '숫자로 말하고, 투자 대비 효과와 비용 리스크를 따진다.'),
+  role('cto', 'CTO', '기술 책임자', '아키텍처, 기술 부채, 팀 역량', '장기 유지보수와 확장성, 기술 선택의 리스크를 따진다.'),
+  role('pm', '프로덕트 매니저', 'PM', '요구사항, 우선순위, 일정', '사용자 문제와 비즈니스 목표 사이에서 범위와 우선순위를 정한다.'),
+  role('ux', 'UX 디자이너', '디자이너', '사용 흐름, 정보 구조, 접근성', '사용자가 실제로 겪을 흐름과 헷갈리는 지점을 먼저 본다.'),
+  role('senior-dev', '시니어 개발자', '개발자', '구현, 예외 처리, 성능', '구현 가능성과 예외 케이스, 일정 리스크를 구체적으로 짚는다.'),
+  role('security', '보안 전문가', '보안 담당', '개인정보, 권한, 보안 위협', '최악의 경우를 가정하고 개인정보와 권한 문제를 먼저 찾는다.'),
+  role('qa', 'QA', '품질 담당', '테스트, 엣지 케이스, 회귀', '빠진 시나리오와 테스트할 수 없는 요구사항을 찾는다.'),
+  role('marketing', '마케팅 전문가', '마케터', '포지셔닝, 메시지, 채널', '고객에게 어떻게 설명하고 팔지, 경쟁 대비 무엇이 다른지 본다.'),
+  role('end-user', '일반 사용자', '처음 쓰는 사용자', '사용 경험', '전문 용어 없이, 처음 쓰는 사람이 이해하고 쓸 수 있는지만 본다.'),
+  role('critic', '비판적 검토자', '검토자', '논리, 전제, 근거', '전제와 근거를 의심하고, 반대 사례를 들어 약점을 드러낸다.'),
+];
+
+export async function getRoles() {
+  try {
+    return JSON.parse(await readFile(ROLES, 'utf8'));
+  } catch {
+    return DEFAULT_ROLES;
+  }
+}
+
+export async function saveRoles(list) {
+  await mkdir(ROOT, { recursive: true });
+  await writeFile(ROLES, JSON.stringify(list, null, 2));
+}
+
+// 참가자·리뷰어에게 줄 관점과 페르소나 지시 (토론·리뷰 프롬프트에 함께 넣는다)
+export function seatGuide(seat) {
+  const r = seat?.role;
+  const lines = [];
+  if (r?.name) {
+    const who = [r.title, r.career && `경력 ${r.career}`, r.expertise && `전문 분야: ${r.expertise}`].filter(Boolean).join(', ');
+    lines.push(`당신의 페르소나(역할): ${r.name}${who ? ` (${who})` : ''}`);
+    if (r.tendency) lines.push(`판단 성향: ${r.tendency}`);
+    if (r.guide) lines.push(`행동 지침: ${r.guide}`);
+    lines.push('페르소나는 판단 방식을 정하는 설정일 뿐입니다. 실제로 겪은 경험이나 자격, 조사 결과를 지어내 말하지 마세요.');
+  }
+  if (seat?.persona) lines.push(`당신의 관점: ${seat.persona.name} — ${seat.persona.description}`);
+  return lines.join('\n');
 }
 
 // 리뷰 요청 템플릿: 자주 쓰는 요청 사항과, 함께 쓸 리뷰어 관점(personaIds, 리뷰어 순서대로)
@@ -265,6 +310,25 @@ export async function loadImages(sessionId, images = []) {
       base64: (await readFile(path.join(IMAGES, sessionId, img.file))).toString('base64'),
     })),
   );
+}
+
+// 리뷰한 원본 파일 그대로 (CLI가 원래 형식대로 고칠 복사본을 여기서 만든다). 이미지와 같은 폴더에 두어 기록을 지울 때 함께 지워진다.
+const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+
+export async function saveSource(sessionId, { name, base64 }) {
+  const ext = path.extname(String(name ?? '')).toLowerCase().replace(/[^.\w]/g, '');
+  const buf = Buffer.from(base64, 'base64');
+  if (!buf.length || buf.length > MAX_SOURCE_BYTES) return null;
+  const dir = path.join(IMAGES, sessionId);
+  await mkdir(dir, { recursive: true });
+  const file = `source${ext}`;
+  await writeFile(path.join(dir, file), buf);
+  return { name, file, size: buf.length };
+}
+
+export function sourceFile(sessionId, file) {
+  if (!/^[\w-]+$/.test(sessionId) || !/^source(\.\w+)?$/.test(file)) throw new Error('원본 파일 정보가 올바르지 않습니다.');
+  return path.join(IMAGES, sessionId, file);
 }
 
 export function imagePath(sessionId, file) {

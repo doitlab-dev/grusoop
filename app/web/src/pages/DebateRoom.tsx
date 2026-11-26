@@ -14,11 +14,13 @@ import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { XMarkIcon } from '@heroicons/react/24/outline';
-import { api, downloadDocx, REVIEW_DRAFT_KEY, subscribe, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
+import { api, chooseFolder, seatTag, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 import { useApp, usableAgents } from '../state';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
-import { AgentModelPicker } from '../components/SeatPicker';
+import { AgentModelPicker, emptySeat, seatsReady } from '../components/SeatPicker';
 import { SummaryView, Transcript, type TurnError } from '../components/Views';
 import { ShareDialog, type ShareSource } from '../components/ShareDialog';
 import { CompareView } from '../components/CompareView';
@@ -33,6 +35,7 @@ type DebateEvent =
   | { type: 'moderating'; round: number }
   | ({ type: 'moderator' } & TranscriptEntry)
   | { type: 'seat-replaced'; key: string; seat: Seat }
+  | { type: 'participants'; participants: Seat[] }
   | { type: 'user'; round: number; text: string; to?: string | null; continuation?: boolean }
   | { type: 'continued'; previous: DebateSummary | null; fromRound: number; rounds: number }
   | { type: 'summary-start' }
@@ -56,10 +59,15 @@ interface Base {
 const EXTRA_ROUNDS = [1, 2, 3];
 
 // 결론이 마음에 들지 않을 때: 아쉬운 점을 적고 라운드를 더 돌린 뒤 다시 정리한다
-function ContinueCard({ id }: { id: string }) {
+function ContinueCard({ id, participants }: { id: string; participants: Seat[] }) {
+  const { agents } = useApp();
+  const usable = usableAgents(agents);
   const [direction, setDirection] = useState('');
   const [rounds, setRounds] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  // 참가자 바꾸기: 열면 지금 참가자로 시작해 AI·모델·관점을 바꾸거나 빼고 더한다
+  const [seats, setSeats] = useState<Seat[] | null>(null);
+  const current = participants.filter((p) => !p.left);
   return (
     <Card padding={4} variant="muted">
       <VStack gap={3}>
@@ -87,16 +95,53 @@ function ContinueCard({ id }: { id: string }) {
           <Button
             label="이어서 토론"
             variant="primary"
+            isDisabled={Boolean(seats && (seats.length < 2 || !seatsReady(seats)))}
             clickAction={async () => {
               setError(null);
               try {
-                await api.continueDebate(id, rounds, direction);
+                await api.continueDebate(id, rounds, direction, seats ?? undefined);
               } catch (e) {
                 setError(e instanceof Error ? e.message : String(e));
               }
             }}
           />
         </HStack>
+        {seats === null ? (
+          <div>
+            <Button label="참가자 바꾸기" variant="ghost" size="sm" onClick={() => setSeats(current.map((p) => ({ ...p })))} />
+          </div>
+        ) : (
+          <VStack gap={2}>
+            <Text type="supporting" color="secondary">
+              AI·모델·관점을 바꾸거나 참가자를 빼고 더할 수 있습니다. 새 참가자는 앞선 토론과 결론을 읽고 들어오고, 뺀 참가자의 발언은 그대로 남습니다.
+            </Text>
+            {seats.map((s2, i) => (
+              <HStack key={s2.key ?? `new-${i}`} gap={2} align="center">
+                <AgentModelPicker seat={s2} onChange={(n) => setSeats(seats.map((x, j) => (j === i ? { ...n, key: x.key } : x)))} labelPrefix={`참가자 ${i + 1}`} />
+                <IconButton
+                  label={`참가자 ${i + 1} 빼기`}
+                  variant="secondary"
+                  icon={<XMarkIcon width={14} height={14} />}
+                  isDisabled={seats.length <= 2}
+                  onClick={() => setSeats(seats.filter((_, j) => j !== i))}
+                />
+              </HStack>
+            ))}
+            <HStack gap={2}>
+              {seats.length < 6 && usable.length > 0 && (
+                <Button
+                  label="+ 참가자 추가"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSeats([...seats, emptySeat()]);
+                  }}
+                />
+              )}
+              <Button label="바꾸지 않기" variant="ghost" size="sm" onClick={() => setSeats(null)} />
+            </HStack>
+          </VStack>
+        )}
         {error && <Banner status="error" title="이어서 토론하지 못했습니다" description={error} />}
       </VStack>
     </Card>
@@ -178,7 +223,7 @@ function toMarkdown(base: Base, transcript: TranscriptEntry[], summary: DebateSu
       lines.push(`**나${to} (라운드 ${t.round})**: ${t.text}`, '');
     } else {
       const reply = t.reply ? ', 질문에 답변' : '';
-      lines.push(`**${p?.label} · ${p?.persona?.name ?? '자유 관점'} (라운드 ${t.round}${reply})**${t.summary ? ` — ${t.summary}` : ''}`, '', t.text, '');
+      lines.push(`**${p?.label} · ${seatTag(p)} (라운드 ${t.round}${reply})**${t.summary ? ` — ${t.summary}` : ''}`, '', t.text, '');
     }
   }
   return lines.join('\n');
@@ -206,6 +251,7 @@ export function DebateRoom({ id }: { id: string }) {
   const [sharing, setSharing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [use, setUse] = useState<'draft' | 'cli' | 'export'>('draft'); // 토론 결과 활용 방법
 
   useEffect(() => {
     let closed = false;
@@ -262,6 +308,9 @@ export function DebateRoom({ id }: { id: string }) {
               ? { ...b, moderator: e.seat }
               : { ...b, participants: b.participants.map((p) => (p.key === e.key ? e.seat : p)) }),
           );
+          break;
+        case 'participants':
+          setBase((b) => b && { ...b, participants: e.participants });
           break;
         case 'turn':
           seen.turns = [...seen.turns, { round: e.round, speaker: e.participant, text: e.text, summary: e.summary, reply: e.reply }];
@@ -376,14 +425,14 @@ export function DebateRoom({ id }: { id: string }) {
 
   if (phase === 'missing' && !base) {
     return (
-      <Shell title="아이디어 토론">
+      <Shell title="함께 생각하기">
         <Banner status="warning" title="토론을 찾을 수 없습니다" description="삭제되었거나 이 PC에서 진행한 토론이 아닙니다. 지난 토론은 왼쪽 목록에서 열 수 있습니다." />
       </Shell>
     );
   }
   if (!base) {
     return (
-      <Shell title="아이디어 토론">
+      <Shell title="함께 생각하기">
         <HStack gap={2} align="center" justify="center">
           <Spinner size="sm" />
           <Text color="secondary">불러오는 중…</Text>
@@ -403,7 +452,7 @@ export function DebateRoom({ id }: { id: string }) {
 
   return (
     <Shell
-      title="아이디어 토론"
+      title="함께 생각하기"
       crumb={done ? '결론' : interrupted ? '중단됨' : '진행 중'}
       wide
       actions={
@@ -464,42 +513,80 @@ export function DebateRoom({ id }: { id: string }) {
                 <Card padding={4} variant="muted">
                   <VStack gap={3}>
                     <Text as="h2" weight="bold">
-                      기획서 초안 만들기
+                      토론 결과 활용
                     </Text>
                     <Text type="supporting" color="secondary">
-                      결론을 바탕으로 기획 문서 초안을 씁니다. 쓸 AI를 2~3개 고르면 나란히 비교해 고르거나 섹션별로 합칠 수 있습니다. 고른 초안은 문서 리뷰로 넘어갑니다.
+                      토론 결론을 바탕으로 다음 작업을 이어 갑니다.
                     </Text>
-                    {writers.map((w, i) => (
-                      <HStack key={i} gap={2} align="center">
-                        <AgentModelPicker seat={w} onChange={(s2) => setWriters(writers.map((x, j) => (j === i ? s2 : x)))} labelPrefix={`초안 ${i + 1}`} withPersona={false} />
-                        {writers.length > 1 && (
-                          <IconButton label={`초안 ${i + 1} 빼기`} variant="secondary" icon={<XMarkIcon width={14} height={14} />} onClick={() => setWriters(writers.filter((_, j) => j !== i))} />
-                        )}
-                      </HStack>
-                    ))}
-                    <HStack gap={2} wrap="wrap">
-                      {writers.length < 3 && usable.length > 0 && (
-                        <Button
-                          label="+ 비교할 AI 추가"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            const a = usable[writers.length % usable.length];
-                            setWriters([...writers, { agentId: a.id, model: '', label: a.name }]);
-                          }}
-                        />
-                      )}
-                      <span style={{ flexGrow: 1 }} />
-                      <Button
-                        label={writers.length > 1 ? `${writers.length}개 AI로 초안 쓰기` : '초안 쓰기'}
-                        variant="primary"
-                        isLoading={drafting}
-                        isDisabled={!writers.length}
-                        clickAction={draft}
-                      />
-                    </HStack>
-                    {drafting && <Text type="supporting" color="secondary">초안을 쓰고 있습니다. 1~2분 걸립니다.</Text>}
-                    {draftError && <Banner status="error" title="초안을 만들지 못했습니다" description={draftError} />}
+                    <SegmentedControl label="활용 방법" value={use} onChange={(v) => setUse(v as typeof use)} size="sm">
+                      <SegmentedControlItem value="draft" label="문서 초안 생성" />
+                      <SegmentedControlItem value="cli" label="CLI로 전달" />
+                      <SegmentedControlItem value="export" label="결과 내보내기" />
+                    </SegmentedControl>
+                    {use === 'draft' && (
+                      <>
+                        <Text type="supporting" color="secondary">
+                          SPEC·정책서 같은 문서 초안을 씁니다. 쓸 AI를 2~3개 고르면 나란히 비교해 고르거나 섹션별로 합칠 수 있습니다. 고른 초안은 문서 리뷰로 넘어갑니다.
+                        </Text>
+                        {writers.map((w, i) => (
+                          <HStack key={i} gap={2} align="center">
+                            <AgentModelPicker seat={w} onChange={(s2) => setWriters(writers.map((x, j) => (j === i ? s2 : x)))} labelPrefix={`초안 ${i + 1}`} withPersona={false} />
+                            {writers.length > 1 && (
+                              <IconButton label={`초안 ${i + 1} 빼기`} variant="secondary" icon={<XMarkIcon width={14} height={14} />} onClick={() => setWriters(writers.filter((_, j) => j !== i))} />
+                            )}
+                          </HStack>
+                        ))}
+                        <HStack gap={2} wrap="wrap">
+                          {writers.length < 3 && usable.length > 0 && (
+                            <Button
+                              label="+ 비교할 AI 추가"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setWriters([...writers, emptySeat()]);
+                              }}
+                            />
+                          )}
+                          <span style={{ flexGrow: 1 }} />
+                          <Button
+                            label={writers.length > 1 ? `${writers.length}개 AI로 초안 쓰기` : '초안 쓰기'}
+                            variant="primary"
+                            isLoading={drafting}
+                            isDisabled={!seatsReady(writers)}
+                            clickAction={draft}
+                          />
+                        </HStack>
+                        {drafting && <Text type="supporting" color="secondary">초안을 쓰고 있습니다. 1~2분 걸립니다.</Text>}
+                        {draftError && <Banner status="error" title="초안을 만들지 못했습니다" description={draftError} />}
+                      </>
+                    )}
+                    {use === 'cli' && <DebateToCli id={id} />}
+                    {use === 'export' && (
+                      <VStack gap={2}>
+                        <Text type="supporting" color="secondary">
+                          토론 전체 이력과 결론을 파일로 저장합니다. Jira·Notion·Confluence로 보내려면 위쪽 '내보내기'를 쓰세요.
+                        </Text>
+                        <HStack gap={2} wrap="wrap">
+                          <Button
+                            label="Markdown으로 저장"
+                            variant="secondary"
+                            onClick={() => {
+                              const blob = new Blob([toMarkdown({ ...base, conclusions }, transcript, summary)], { type: 'text/markdown' });
+                              const a = document.createElement('a');
+                              a.href = URL.createObjectURL(blob);
+                              a.download = `${base.topic.slice(0, 40)}.md`;
+                              a.click();
+                              URL.revokeObjectURL(a.href);
+                            }}
+                          />
+                          <Button
+                            label="Word(DOCX)로 저장"
+                            variant="secondary"
+                            clickAction={() => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${base.topic.slice(0, 40)}.docx`)}
+                          />
+                        </HStack>
+                      </VStack>
+                    )}
                   </VStack>
                 </Card>
               )}
@@ -513,7 +600,7 @@ export function DebateRoom({ id }: { id: string }) {
                   />
                 </VStack>
               )}
-              {done && !summary.error && <ContinueCard id={id} />}
+              {done && !summary.error && <ContinueCard id={id} participants={base.participants} />}
               <PreviousConclusions conclusions={conclusions} participants={base.participants} />
               <Divider label="토론 내용" />
             </>
@@ -558,7 +645,7 @@ export function DebateRoom({ id }: { id: string }) {
                     width="100%"
                     options={[
                       { value: 'all', label: '모두에게' },
-                      ...base.participants.map((p) => ({ value: p.key!, label: `${p.label} · ${p.persona?.name ?? '자유 관점'}`, description: '이 AI가 바로 답합니다' })),
+                      ...base.participants.filter((p) => !p.left).map((p) => ({ value: p.key!, label: `${p.label} · ${seatTag(p)}`, description: '이 AI가 바로 답합니다' })),
                     ]}
                   />
                 </div>
@@ -591,7 +678,8 @@ export function DebateRoom({ id }: { id: string }) {
                       {p.label}
                     </Text>
                     <Text type="supporting" color="secondary">
-                      {p.persona?.name ?? '자유 관점'}
+                      {seatTag(p)}
+                      {p.left ? ' · 빠짐' : ''}
                     </Text>
                   </VStack>
                   {speaking === p.key && <Spinner size="sm" label="작성 중" />}
@@ -615,5 +703,71 @@ export function DebateRoom({ id }: { id: string }) {
       </HStack>
       {shareSource && <ShareDialog isOpen={sharing} onOpenChange={setSharing} source={shareSource} />}
     </Shell>
+  );
+}
+
+// 토론 이력과 결론을 새 CLI 채팅(또는 터미널)으로 넘긴다. 무엇을 할지는 넘어간 화면에서 정한다.
+function DebateToCli({ id }: { id: string }) {
+  const { agents, settings, go } = useApp();
+  const usable = usableAgents(agents);
+  const [seat, setSeat] = useState<Seat | null>(null);
+  const [mode, setMode] = useState<AgentView | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const first = usable.find((a) => a.writable) ?? usable[0];
+  const s = seat ?? (first ? { agentId: first.id, model: '', label: first.name } : null);
+  if (!s) return <Text color="secondary">넘길 수 있는 AI가 없습니다.</Text>;
+  const m: AgentView = mode ?? viewFor(settings, s.agentId);
+  const writable = Boolean(usable.find((a) => a.id === s.agentId)?.writable);
+  const root = settings?.workspaceRoot ?? settings?.workspaceDefault ?? '';
+  return (
+    <VStack gap={2}>
+      <Text type="supporting" color="secondary">
+        토론 이력과 최종 결론을 작업실의 새 채팅으로 넘깁니다. 넘어간 화면에서 '결론대로 정책서 초안을 써줘'처럼 할 일을 말하면 됩니다.
+      </Text>
+      <AgentModelPicker seat={s} onChange={setSeat} labelPrefix="전달" withPersona={false} />
+      <HStack gap={2} align="center" wrap="wrap">
+        <SegmentedControl label="열기 방식" value={m} onChange={(v) => setMode(v as AgentView)} size="sm">
+          <SegmentedControlItem value="chat" label="채팅" icon={<ChatBubbleOvalLeftEllipsisIcon width={16} height={16} />} />
+          <SegmentedControlItem value="terminal" label="터미널" icon={<CommandLineIcon width={16} height={16} />} />
+        </SegmentedControl>
+        {!writable && (
+          <Text type="supporting" color="secondary">
+            이 AI는 파일을 만들지 않고 대화만 합니다.
+          </Text>
+        )}
+      </HStack>
+      <HStack gap={1.5} align="center" wrap="wrap">
+        <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip style={{ minWidth: 0, flex: '1 1 auto' }}>
+          작업 폴더: {folder ? <span className="mono">{folder}</span> : <><span className="mono">{root}</span> 아래에 새로 만듭니다</>}
+        </Text>
+        <Button
+          label={folder ? '다른 폴더' : '폴더 고르기'}
+          variant="ghost"
+          size="sm"
+          clickAction={async () => {
+            const f = await chooseFolder('작업 폴더를 고르세요').catch(() => null);
+            if (f) setFolder(f);
+          }}
+        />
+        {folder && <Button label="자동으로" variant="ghost" size="sm" onClick={() => setFolder(null)} />}
+      </HStack>
+      {error && <Banner status="error" title="CLI로 넘기지 못했습니다" description={error} />}
+      <div>
+        <Button
+          label={`${s.label}에게 넘기기`}
+          variant="primary"
+          clickAction={async () => {
+            setError(null);
+            try {
+              const r = await api.debateHandoff(id, { seat: s, mode: m, folder: folder ?? undefined });
+              go(`chat/${r.id}`);
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e));
+            }
+          }}
+        />
+      </div>
+    </VStack>
   );
 }

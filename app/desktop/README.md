@@ -34,7 +34,7 @@ npm run dist:win     # Windows 시험용 zip 2개 (x64, ARM). Mac에서도 만�
 npm run dist:store   # Microsoft Store 제출용 MSIX (Windows에서만)
 ```
 
-결과물은 `app/desktop/release/`에 생깁니다.
+결과물은 `app/desktop/release/` 아래 OS별 폴더에 생깁니다: `mac/`(dmg, 자동 업데이트용 zip), `windows/`(시험용 zip), `store/`(Store 제출용 appx).
 
 - 기록, 연결 테스트 결과, 진행 중인 작업은 브라우저 버전과 같은 `~/.ai-council` 폴더에 저장됩니다.
 - 앱은 8787 포트를 씁니다. 이미 쓰이고 있으면(터미널로 띄운 Grusoop 등) 빈 포트로 뜨는데, 이때도 앱은 그대로 쓸 수 있습니다.
@@ -79,7 +79,7 @@ Windows는 Microsoft Store로 배포합니다. Store가 패키지에 서명하�
    - `Package/Identity/Name` → `identityName`
    - `Package/Identity/Publisher` → `publisher` (`CN=`으로 시작)
    - `Package/Properties/PublisherDisplayName` → `publisherDisplayName`
-3. Windows PC에서 `npm run dist:store` → `release/Grusoop-<버전>-store-x64.appx`, `-arm64.appx`를 Partner Center의 Packages에 올립니다.
+3. Windows PC에서 `npm run dist:store` → `release/store/Grusoop-<버전>-store-x64.appx`, `-arm64.appx`를 Partner Center의 Packages에 올립니다.
 4. 게시되면 홈페이지 링크를 갱신합니다: `npm run publish -- --windows-store https://apps.microsoft.com/detail/<Store ID>`
 
 - Store 타일 이미지는 `build/appx/`에 있습니다 (`build/icon.png`에서 만든 것).

@@ -11,13 +11,15 @@ export interface UpdateState {
   // "끝나면 다시 시작"을 눌러 진행 중인 작업이 끝나기를 기다리는 중
   waiting: boolean;
   // AI가 지금 일하고 있는 작업
-  work: { id: string; kind: 'debate' | 'review' | 'chat'; title: string }[];
+  work: { id: string; kind: 'debate' | 'review' | 'chat' | 'ideation'; title: string }[];
 }
 
 interface DesktopBridge {
   focus: () => void;
   setBadge?: (count: number) => void;
   pickFolder?: () => Promise<string | null>;
+  // 끌어다 놓거나 고른 파일이 이 PC 어디에 있는지 (원본 옆에 복사본을 만들 때 쓴다)
+  pathForFile?: (file: File) => string;
   update?: {
     state: () => Promise<UpdateState>;
     check: () => Promise<UpdateState>;

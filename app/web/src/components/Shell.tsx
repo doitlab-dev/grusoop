@@ -9,14 +9,24 @@ export function Shell({
   crumb,
   actions,
   wide = false,
+  bare = false,
   children,
 }: {
   title: string;
   crumb?: string;
   actions?: ReactNode;
   wide?: boolean;
+  bare?: boolean; // 위 막대와 흰 패널 없이 화면 전체를 쓴다 (작업실)
   children: ReactNode;
 }) {
+  if (bare) {
+    return (
+      <div className="shell bare" aria-label={title}>
+        <Sidebar />
+        <div className="main main-bare">{children}</div>
+      </div>
+    );
+  }
   return (
     <div className="shell">
       <Sidebar />

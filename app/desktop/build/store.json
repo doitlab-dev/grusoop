@@ -1,6 +1,6 @@
 {
-  "_comment": "Partner Center > Grusoop > Product management > Product identity 값을 그대로 넣는다. 공개돼도 되는 식별자다.",
-  "identityName": "",
-  "publisher": "",
-  "publisherDisplayName": ""
+  "_comment": "Partner Center > Grusoop > Product management > Product identity 값을 그대로 넣는다. 공개돼도 되는 식별자다. Store ID 9MSPQDDHRG27",
+  "identityName": "Doitlab.Grusoop",
+  "publisher": "CN=8A68F15B-2B02-46B6-A803-D5D48455BC16",
+  "publisherDisplayName": "Doitlab"
 }

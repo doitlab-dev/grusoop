@@ -13,6 +13,7 @@ import { Token } from '@astryxdesign/core/Token';
 import { Button } from '@astryxdesign/core/Button';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
 import type { DebateSummary, ReviewItem, Seat, TranscriptEntry } from '../api';
+import { seatTag } from '../api';
 import { AgentIcon } from './AgentIcon';
 
 function seatOf(participants: Seat[], key: string) {
@@ -155,7 +156,7 @@ function Turn({
         <Text type="supporting">
           <strong>{seat?.label}</strong>{' '}
           <Text color="secondary">
-            · {seat?.persona?.name ?? '자유 관점'}
+            · {seatTag(seat)}
             {reply ? ' · 질문에 답변' : ''}
             {pending ? ' · 작성 중' : ''}
           </Text>
@@ -186,7 +187,7 @@ function Turn({
 
 export function SummaryView({ summary, participants }: { summary: DebateSummary; participants: Seat[] }) {
   if (summary.error) return <Banner status="error" title="사회자가 정리하지 못했습니다" description={summary.error} />;
-  const names = participants.map((p) => `${p.label}(${p.persona?.name ?? '자유 관점'})`);
+  const names = participants.map((p) => `${p.label}(${seatTag(p)})`);
   return (
     <VStack gap={6}>
       <Card variant="muted" padding={5}>
@@ -336,7 +337,7 @@ export function ReviewItemCard({
           {showReviewer && (
             <Text type="supporting" weight="semibold">
               {reviewer?.label ?? '알 수 없는 리뷰어'}
-              {reviewer?.persona?.name ? <Text type="supporting" color="secondary"> · {reviewer.persona.name}</Text> : null}
+              {reviewer?.persona?.name || reviewer?.role?.name ? <Text type="supporting" color="secondary"> · {seatTag(reviewer)}</Text> : null}
             </Text>
           )}
           {item.common && <Token label="공통 지적" size="sm" color="blue" />}

@@ -35,13 +35,31 @@ export interface Persona {
   description: string;
 }
 
+// 페르소나: 어떤 역할과 성향으로 판단하는가 (관점은 무엇을 중심으로 판단하는가)
+export interface Role {
+  id: string;
+  name: string;
+  title: string; // 직무·역할
+  career: string; // 경력
+  expertise: string; // 전문 분야
+  tendency: string; // 판단 성향
+  guide: string; // 상세 행동 지침
+}
+
+// 화면에 보일 참가자 설정: '페르소나 · 관점'
+export function seatTag(seat?: { persona?: Persona | null; role?: Role | null } | null) {
+  return [seat?.role?.name, seat?.persona?.name].filter(Boolean).join(' · ') || '자유 관점';
+}
+
 // 토론 참가자·리뷰어·사회자·수정 담당 공통
 export interface Seat {
   agentId: string;
   model: string;
   label: string;
   persona?: Persona | null;
+  role?: Role | null; // 페르소나
   key?: string;
+  left?: boolean; // 토론 이어가기에서 뺀 참가자 (앞선 발언은 남는다)
 }
 
 export interface DebateSummary {
@@ -174,6 +192,8 @@ export interface ReviewInfo {
   createdAt: string;
   images: ImageRef[];
   parts: number; // 문서를 나눠 검토한 부분 수
+  source: { name: string; size: number } | null; // 올린 원본 파일 (있으면 CLI로 넘겨 원래 형식대로 고칠 수 있다)
+  sourcePath: string | null; // 데스크톱 앱에서 원본이 있던 경로
   reviewerStatus: Record<string, { state: 'pending' | 'running' | 'done' | 'error'; message?: string; limited?: boolean; empty?: boolean }>;
   reviseError: string | null;
 }
@@ -247,6 +267,34 @@ export interface ChatInfo {
   createdAt: string;
   workspace: string | null; // 작업 폴더 경로
   mode: AgentView; // 처음에 연 방식 (화면이 이 탭으로 연다)
+  handoff: Handoff | DebateHandoff | null; // 문서 리뷰나 토론에서 넘어온 작업
+}
+
+// 토론 결과 → CLI: 토론 이력과 결론
+export interface DebateHandoff {
+  kind: 'debate';
+  debateId: string;
+  topic: string;
+  recommendation: string;
+  nextActions: string[];
+  participants: string[];
+  started: boolean; // CLI에 맥락을 넘겼는지 (첫 메시지나 터미널)
+}
+
+// 문서 리뷰 → CLI: 고른 의견과 원본 복사본
+export interface Handoff {
+  kind: 'review';
+  reviewId: string;
+  docName: string;
+  format: 'text' | 'office' | 'unsupported';
+  sourcePath: string | null;
+  total: number; // 리뷰 의견 전체 수
+  picked: number; // 반영하기로 고른 의견 수
+  items: { severity: string; location: string; text: string; reviewer: string }[];
+  extra: string;
+  copy: { name: string } | null; // 만든 복사본 (작업 폴더 안)
+  started: boolean; // CLI에게 수정을 맡겼는지
+  restored: number; // CLI가 바꾼 원본을 되돌린 횟수
 }
 
 // 앱 설정: 처음 실행 안내를 마쳤는지, 새 토론·리뷰·채팅에 먼저 고를 메인 AI, CLI 채팅 작업 폴더를 만들 위치
@@ -258,6 +306,7 @@ export interface AppSettings {
   agentView: AgentView; // 에이전트 열기 기본 방식
   agentViews: Record<string, AgentView>; // AI별로 다르게 정한 방식
   terminalIdleMinutes: number; // 앱 안 터미널을 이 시간(분) 동안 안 쓰면 끝낸다. 0이면 끄지 않는다
+  seenWhatsNew?: string; // 새 기능 안내를 본 버전
 }
 
 // 에이전트 열기 방식: 채팅 화면, 또는 각 AI의 CLI를 그대로 띄운 앱 안 터미널
@@ -269,7 +318,7 @@ export const viewFor = (settings: AppSettings | null, agentId: string): AgentVie
 // 앱 전체 알림 (토론 끝남, 의견 고를 차례, 실패 등)
 export interface Notice {
   id: string;
-  kind: 'debate' | 'review' | 'chat';
+  kind: 'debate' | 'review' | 'chat' | 'ideation';
   title: string;
   body: string;
   error?: boolean;
@@ -278,7 +327,7 @@ export interface Notice {
 
 export interface HistoryEntry {
   id: string;
-  kind: 'debate' | 'review' | 'chat';
+  kind: 'debate' | 'review' | 'chat' | 'ideation';
   createdAt: string;
   title: string;
   meta: string;
@@ -317,6 +366,8 @@ export const api = {
   install: (id: string) => post<{ ok: boolean; manual?: boolean; homepage?: string; error?: string }>(`/api/agents/${id}/install`, {}),
   personas: () => request<Persona[]>('/api/personas'),
   savePersonas: (list: Persona[]) => request('/api/personas', { method: 'PUT', body: JSON.stringify(list) }),
+  roles: () => request<Role[]>('/api/roles'),
+  saveRoles: (list: Role[]) => request('/api/roles', { method: 'PUT', body: JSON.stringify(list) }),
   parseFile: (name: string, base64: string) => post<{ name: string; text: string }>('/api/files/parse', { name, base64 }),
   startDebate: (body: unknown) => post<{ id: string }>('/api/debates', body),
   debate: (id: string) => request<DebateInfo>(`/api/debates/${id}`),
@@ -324,7 +375,7 @@ export const api = {
   interject: (id: string, text: string, to: string | null = null) => post(`/api/debates/${id}/interject`, { text, to }),
   drafts: (id: string, writers: Seat[]) => post<DraftSet>(`/api/debates/${id}/drafts`, { writers }),
   replaceDebateSeat: (id: string, key: string, seat: Seat) => post(`/api/debates/${id}/seat`, { key, seat }),
-  continueDebate: (id: string, rounds: number, direction: string) => post(`/api/debates/${id}/continue`, { rounds, direction }),
+  continueDebate: (id: string, rounds: number, direction: string, participants?: Seat[]) => post(`/api/debates/${id}/continue`, { rounds, direction, participants }),
   templates: () => request<Template[]>('/api/templates'),
   saveTemplates: (list: Template[]) => request('/api/templates', { method: 'PUT', body: JSON.stringify(list) }),
   renameHistory: (id: string, title: string) => request(`/api/history/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
@@ -337,7 +388,14 @@ export const api = {
   resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
   resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
   startReview: (body: unknown) => post<{ id: string }>('/api/reviews', body),
+  startIdeation: (body: { topic: string; brief: string; seats: Seat[]; count: number }) => post<{ id: string }>('/api/ideations', body),
+  ideation: (id: string) => request<IdeationInfo>(`/api/ideations/${id}`),
   revise: (id: string, body: unknown) => post(`/api/reviews/${id}/revise`, body),
+  handoff: (id: string, body: { itemIds: string[]; extra: string; seat: Seat; mode: AgentView; folder?: string }) => post<{ id: string }>(`/api/reviews/${id}/handoff`, body),
+  debateHandoff: (id: string, body: { seat: Seat; mode: AgentView; folder?: string }) => post<{ id: string }>(`/api/debates/${id}/handoff`, body),
+  handoffFolder: (id: string, folder: string) => post(`/api/chats/${id}/handoff/folder`, { folder }),
+  handoffCopy: (id: string) => post<{ name: string }>(`/api/chats/${id}/handoff/copy`, {}),
+  handoffRun: (id: string, body: { seat: Seat; extra?: string }) => post(`/api/chats/${id}/handoff/run`, body),
   refine: (id: string, body: unknown) => post(`/api/reviews/${id}/refine`, body),
   choose: (id: string, text: string, editors: Seat[]) => post(`/api/reviews/${id}/choose`, { text, editors }),
   discardCandidates: (id: string) => post(`/api/reviews/${id}/discard`, {}),
@@ -380,6 +438,28 @@ export async function chooseFolder(prompt: string) {
 
 // 토론에서 만든 기획서 초안을 새 리뷰 화면으로 넘길 때 쓰는 sessionStorage 키
 export const REVIEW_DRAFT_KEY = 'grusoop.reviewDraft';
+// 아이데이션에서 고른 아이디어를 새 토론 화면으로 넘길 때
+export const DEBATE_DRAFT_KEY = 'grusoop.debateDraft';
+
+// AI 아이데이션: AI마다 따로 낸 아이디어
+export interface Idea {
+  id: string;
+  title: string;
+  summary: string;
+  why: string;
+}
+
+export interface IdeationInfo {
+  id: string;
+  title: string;
+  topic: string;
+  brief: string;
+  count: number;
+  seats: Seat[];
+  results: { seat: string; state: 'running' | 'done' | 'error'; ideas: Idea[]; error?: string; limited?: boolean }[];
+  status: 'running' | 'done';
+  createdAt: string;
+}
 
 export function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
@@ -413,7 +493,8 @@ export function downloadReviewDocx(docName: string, reviewers: Seat[], items: Re
 export function downloadReviewCsv(reviewers: Seat[], items: ReviewItem[], fileName: string) {
   const who = (key: string) => {
     const r = reviewers.find((x) => x.key === key);
-    return r ? `${r.label}${r.persona?.name ? ` · ${r.persona.name}` : ''}` : key;
+    const tag = [r?.role?.name, r?.persona?.name].filter(Boolean).join(' · ');
+    return r ? `${r.label}${tag ? ` · ${tag}` : ''}` : key;
   };
   const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
   const order = { 중요: 0, 보통: 1, 제안: 2 };

@@ -1,7 +1,7 @@
 // 아이디어 토론: 참가자들이 라운드마다 앞선 발언을 보고 의견을 내고, 사회자가 정리한다
 import { runAgent } from './agents.mjs';
 import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
-import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData } from './store.mjs';
+import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
 
 const debates = new Map();
 
@@ -162,8 +162,11 @@ function launch(session) {
 }
 
 // 끝난 토론을 이어 간다. 지금 결론은 conclusions에 남기고, 사용자가 아쉬운 점(direction)을 적어 라운드를 더 돈 뒤 다시 정리한다.
-export function continueDebate(session, { rounds = 1, direction = '' } = {}) {
+// participants: 이어서 토론할 참가자 (주면 바꾼다). 기존 참가자는 key를 그대로 두고 AI·모델·관점을 바꿀 수 있고,
+// key가 없으면 새 참가자, 목록에 없는 기존 참가자는 빠진다(앞선 발언은 남는다).
+export function continueDebate(session, { rounds = 1, direction = '', participants } = {}) {
   if (session.status !== 'done') throw new Error('끝난 토론만 이어서 토론할 수 있습니다.');
+  if (participants) setParticipants(session, participants);
   const extra = Math.min(Math.max(Number(rounds) || 1, 1), 3);
   const fromRound = session.rounds + 1;
   const previous = session.summary;
@@ -181,6 +184,31 @@ export function continueDebate(session, { rounds = 1, direction = '' } = {}) {
     emit(session, { type: 'user', round: fromRound, text: entry.text, to: null, continuation: true });
   }
   launch(session);
+}
+
+function setParticipants(session, list) {
+  const seats = (Array.isArray(list) ? list : []).filter((x) => x?.agentId);
+  if (seats.length < 2) throw new Error('참가자는 2명 이상이어야 합니다.');
+  if (seats.length > 6) throw new Error('참가자는 6명까지입니다.');
+  const known = new Map(session.participants.map((p) => [p.key, p]));
+  let next = Math.max(0, ...session.participants.map((p) => Number(String(p.key).replace(/\D/g, '')) || 0)) + 1;
+  const keep = new Set();
+  const added = [];
+  for (const seat of seats) {
+    const { agentId, model = '', label, persona = null, role = null } = seat;
+    const old = seat.key && known.get(seat.key);
+    if (old) {
+      Object.assign(old, { agentId, model, label: label ?? agentId, persona, role, left: false });
+      keep.add(old.key);
+    } else {
+      const p = { agentId, model, label: label ?? agentId, persona, role, key: `p${next++}` };
+      added.push(p);
+      keep.add(p.key);
+    }
+  }
+  for (const p of session.participants) if (!keep.has(p.key)) p.left = true;
+  session.participants = [...session.participants, ...added];
+  emit(session, { type: 'participants', participants: session.participants });
 }
 
 // 멈춘 토론을 다시 돌린다. finish면 남은 발언 없이 사회자 정리로 넘어간다.
@@ -203,7 +231,7 @@ export function resumeAfterRestart() {
 // to: 특정 참가자에게 묻는 질문이면 그 참가자의 key. 없으면 모두에게 하는 말.
 export function interject(session, text, to = null) {
   if (!text?.trim()) return;
-  const target = to && session.participants.some((p) => p.key === to) ? to : null;
+  const target = to && active(session).some((p) => p.key === to) ? to : null;
   session.pendingUser.push({ text: text.trim(), to: target });
 }
 
@@ -211,8 +239,13 @@ export function requestStop(session) {
   session.stopRequested = true;
 }
 
+// 지금 토론에 참여 중인 참가자 (이어가기에서 뺀 참가자는 남겨 두되 발언하지 않는다. 앞선 발언의 이름을 찾을 때 쓴다)
+function active(session) {
+  return session.participants.filter((p) => !p.left);
+}
+
 function speakerName(p) {
-  return `${p.label}(${p.persona?.name ?? '자유 관점'})`;
+  return `${p.label}(${[p.role?.name, p.persona?.name].filter(Boolean).join(' · ') || '자유 관점'})`;
 }
 
 function transcriptText(session) {
@@ -253,7 +286,7 @@ function turnPrompt(session, p, round, question, ask = null) {
   return [
     `당신은 다음 주제로 열린 토론의 참가자 "${p.label}"입니다.`,
     `주제: ${session.topic}`,
-    p.persona ? `당신의 관점: ${p.persona.name} — ${p.persona.description}` : '',
+    seatGuide(p),
     session.context ? `\n[참고자료]\n${session.context.slice(0, 20000)}` : '',
     `\n[지금까지의 토론]\n${transcriptText(session)}`,
     previousConclusion(session),
@@ -281,7 +314,7 @@ function replyPrompt(session, p, question) {
   return [
     `당신은 다음 주제로 열린 토론의 참가자 "${p.label}"입니다.`,
     `주제: ${session.topic}`,
-    p.persona ? `당신의 관점: ${p.persona.name} — ${p.persona.description}` : '',
+    seatGuide(p),
     session.context ? `\n[참고자료]\n${session.context.slice(0, 20000)}` : '',
     `\n[지금까지의 토론]\n${transcriptText(session)}`,
     `\n사용자가 당신에게 직접 질문했습니다: "${question}"`,
@@ -343,7 +376,7 @@ async function flushUser(session, round) {
     const { text, to } = typeof item === 'string' ? { text: item, to: null } : item;
     session.transcript.push({ round, speaker: 'user', text, ...(to && { to }) });
     emit(session, { type: 'user', round, text, to });
-    const target = to && session.participants.find((p) => p.key === to);
+    const target = to && active(session).find((p) => p.key === to);
     if (target) await speak(session, target, round, text);
   }
 }
@@ -355,7 +388,7 @@ function spoke(session, p, round) {
 
 // 사회자 진행 방식: 지난 라운드를 정리하고 다음 라운드에 누가 무엇에 답할지 정한다
 function planPrompt(session, round) {
-  const names = session.participants.map(speakerName);
+  const names = active(session).map(speakerName);
   return [
     `당신은 다음 토론의 사회자입니다. 주제: ${session.topic}`,
     `참가자: ${names.join(', ')}`,
@@ -365,16 +398,17 @@ function planPrompt(session, round) {
     '이미 충분히 합의되어 더 논의할 쟁점이 없으면 consensus를 true로 하세요.',
     '\n아래 JSON 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
     '{"consensus": false, "note": "지금까지의 쟁점 정리 2~3문장", "next": [{"name": "참가자 이름", "question": "그 참가자에게 묻는 질문 한 문장"}]}',
-    `next는 1~${session.participants.length}명. name은 반드시 다음 중 하나: ${names.join(', ')}`,
+    `next는 1~${active(session).length}명. name은 반드시 다음 중 하나: ${names.join(', ')}`,
   ].join('\n');
 }
 
 function findParticipant(session, name) {
   const n = String(name ?? '').trim();
   return (
-    session.participants.find((p) => speakerName(p) === n) ??
-    session.participants.find((p) => n.startsWith(p.label) || p.label === n) ??
-    session.participants.find((p) => p.persona?.name && n.includes(p.persona.name))
+    active(session).find((p) => speakerName(p) === n) ??
+    active(session).find((p) => n.startsWith(p.label) || p.label === n) ??
+    active(session).find((p) => p.role?.name && n.includes(p.role.name)) ??
+    active(session).find((p) => p.persona?.name && n.includes(p.persona.name))
   );
 }
 
@@ -397,7 +431,7 @@ async function planRound(session, round) {
     round,
     speaker: 'moderator',
     text: plan?.note ? String(plan.note) : '사회자가 정리하지 못해 모든 참가자가 이어서 발언합니다.',
-    questions: consensus ? [] : questions.length ? questions : session.participants.map((p) => ({ to: p.key, question: '' })),
+    questions: consensus ? [] : questions.length ? questions : active(session).map((p) => ({ to: p.key, question: '' })),
     consensus,
   };
   session.transcript.push(entry);
@@ -407,12 +441,12 @@ async function planRound(session, round) {
 
 // 이번 라운드에 말할 참가자와 사회자 질문. 사회자 진행이면 사회자 정리가 정한다.
 async function roundSpeakers(session, round) {
-  if (session.order !== 'moderated' || round === 1) return { speakers: session.participants.map((p) => ({ p, ask: null })) };
+  if (session.order !== 'moderated' || round === 1) return { speakers: active(session).map((p) => ({ p, ask: null })) };
   const plan = session.transcript.find((t) => t.speaker === 'moderator' && t.round === round) ?? (await planRound(session, round));
   if (plan.consensus) return { speakers: [], consensus: true };
   return {
     speakers: plan.questions
-      .map((q) => ({ p: session.participants.find((x) => x.key === q.to), ask: q.question || null }))
+      .map((q) => ({ p: active(session).find((x) => x.key === q.to), ask: q.question || null }))
       .filter((x) => x.p),
   };
 }
@@ -505,4 +539,22 @@ export async function draftsFromDebate(id, writers = []) {
   if (saved) await updateHistoryData(id, { drafts: record });
   if (live) live.drafts = record;
   return record;
+}
+
+// CLI로 넘길 토론 맥락: 주제, 사회자 정리(최종 결론), 앞선 결론, 토론 전체 (chat.mjs startDebateHandoff)
+export async function debateContext(id) {
+  const live = debates.get(id);
+  const saved = await getHistory(id);
+  const d = saved?.data ?? live;
+  if (!d) throw new Error('토론을 찾을 수 없습니다.');
+  if (!d.summary || d.summary.error) throw new Error('사회자 정리가 끝난 토론만 CLI로 넘길 수 있습니다.');
+  const session = { topic: d.topic, participants: d.participants, transcript: d.transcript ?? [] };
+  return {
+    debateId: id,
+    topic: d.topic,
+    summary: d.summary,
+    conclusions: (d.conclusions ?? []).map((c) => c.summary ?? c).filter(Boolean),
+    transcript: transcriptText(session).slice(0, 40000),
+    participants: d.participants.map((p) => speakerName(p)),
+  };
 }

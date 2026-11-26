@@ -30,7 +30,7 @@ export function useUpdate() {
   return state;
 }
 
-const KIND = { debate: '토론', review: '리뷰', chat: '채팅' } as const;
+const KIND = { debate: '토론', review: '리뷰', chat: '채팅', ideation: '아이데이션' } as const;
 
 export function UpdateToast() {
   const state = useUpdate();

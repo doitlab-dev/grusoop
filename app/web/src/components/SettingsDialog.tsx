@@ -46,7 +46,7 @@ import {
   UserGroupIcon,
   UserIcon,
 } from '@heroicons/react/24/outline';
-import { api, chooseFolder, type Agent, type AgentView, type IntegrationStatus, type Persona, type Seat, type Template, type Usage } from '../api';
+import { api, chooseFolder, type Agent, type AgentView, type IntegrationStatus, type Persona, type Role, type Seat, type Template, type Usage } from '../api';
 import { useApp, usableAgents } from '../state';
 import { usePref } from '../prefs';
 import { AgentIcon } from './AgentIcon';
@@ -72,13 +72,14 @@ const PANEL_GROUPS: { label: string; panels: PanelConfig[] }[] = [
       { id: 'agents', label: 'AI 에이전트', description: '이 PC에 설치되어 토론과 리뷰에 쓸 수 있는 AI입니다.', icon: CpuChipIcon },
       { id: 'install', label: 'AI 설치', description: '아직 이 PC에 없는 AI를 설치합니다.', icon: ArrowDownTrayIcon },
       { id: 'usage', label: '사용량', description: '최근 7일 동안 이 PC에서 Grusoop이 AI를 부른 기록입니다. 실제 남은 한도는 각 서비스의 계정 화면에서 확인하세요.', icon: ChartBarIcon },
-      { id: 'chat', label: 'CLI 채팅', description: '에이전트를 여는 기본 방식과, Claude·Codex가 문서를 만드는 작업 폴더의 위치입니다.', icon: CommandLineIcon },
+      { id: 'chat', label: '작업실', description: '에이전트를 여는 기본 방식과, Claude·Codex가 문서를 만드는 작업 폴더의 위치입니다.', icon: CommandLineIcon },
     ],
   },
   {
     label: '토론·리뷰',
     panels: [
-      { id: 'personas', label: '관점', description: '토론 참가자와 리뷰어에게 줄 관점(페르소나)입니다. 같은 AI도 관점이 다르면 다른 의견을 냅니다.', icon: UserGroupIcon },
+      { id: 'personas', label: '관점', description: '토론 참가자와 리뷰어가 무엇을 중심으로 판단하는지입니다. 같은 AI도 관점이 다르면 다른 의견을 냅니다.', icon: UserGroupIcon },
+      { id: 'roles', label: '페르소나', description: '토론 참가자와 리뷰어가 어떤 역할과 성향으로 판단하는지입니다. 관점과 함께 고를 수 있습니다.', icon: UserIcon },
       { id: 'templates', label: '리뷰 요청 템플릿', description: '자주 쓰는 리뷰 요청과 리뷰어 관점입니다. 새 템플릿은 새 문서 리뷰 화면에서 요청을 쓰고 저장합니다.', icon: DocumentDuplicateIcon },
     ],
   },
@@ -108,10 +109,11 @@ const SEARCHABLE: { title: string; description: string; panel: PanelId; icon: Ic
   { title: '시작 안내 다시 보기', description: '처음 실행할 때 보는 AI 준비 안내', panel: 'agents', icon: SparklesIcon, keywords: '온보딩 onboarding 처음' },
   { title: 'AI 설치', description: 'Claude, Codex, OpenCode는 앱에서 바로 설치합니다', panel: 'install', icon: ArrowDownTrayIcon, keywords: 'npm 무료 모델' },
   { title: '사용량', description: 'AI별 호출 수, 실패, 평균 응답 시간', panel: 'usage', icon: ChartBarIcon, keywords: '한도 limit 구독' },
-  { title: '작업 폴더 위치', description: 'CLI 채팅 문서를 만들 폴더', panel: 'chat', icon: FolderIcon, keywords: '파일 생성 위치 경로 저장 workspace' },
+  { title: '작업 폴더 위치', description: '작업실 문서를 만들 폴더', panel: 'chat', icon: FolderIcon, keywords: '파일 생성 위치 경로 저장 workspace' },
   { title: '터미널 자동 종료', description: '오래 안 쓴 앱 안 터미널을 끝내 메모리 아끼기', panel: 'chat', icon: CommandLineIcon, keywords: '메모리 idle 시간 끄기' },
   { title: '에이전트 열기 방식', description: '채팅으로 열지, 각 AI의 CLI 터미널로 열지', panel: 'chat', icon: CommandLineIcon, keywords: '터미널 terminal cli 채팅 기본 방식 에이전트별' },
-  { title: '관점 추가', description: '참가자·리뷰어에게 줄 새 관점', panel: 'personas', icon: UserGroupIcon, keywords: '페르소나 persona' },
+  { title: '관점 추가', description: '참가자·리뷰어에게 줄 새 관점', panel: 'personas', icon: UserGroupIcon, keywords: 'perspective' },
+  { title: '페르소나 추가', description: 'CEO, PM, 보안 전문가처럼 역할과 성향', panel: 'roles', icon: UserIcon, keywords: '페르소나 persona 역할 직무' },
   { title: '리뷰 요청 템플릿', description: '저장한 템플릿 지우기', panel: 'templates', icon: DocumentDuplicateIcon },
   { title: 'Confluence · Jira', description: 'Atlassian 주소, 이메일, API 토큰', panel: 'integrations', icon: PuzzlePieceIcon, keywords: 'atlassian 토큰 티켓' },
   { title: 'Notion', description: '내부 통합 토큰', panel: 'integrations', icon: PuzzlePieceIcon },
@@ -490,7 +492,7 @@ function AgentViewSetting() {
         에이전트 열기 방식
       </Text>
       <Text type="supporting" color="secondary">
-        새 CLI 채팅에서 에이전트를 여는 기본 방식입니다. 열린 채팅에서도 위쪽 탭으로 언제든 바꿀 수 있습니다.
+        작업실에서 에이전트를 여는 기본 방식입니다. 열린 채팅에서도 오른쪽 위 토글로 언제든 바꿀 수 있습니다.
       </Text>
       <div className="view-choices" role="radiogroup" aria-label="에이전트 열기 기본 방식">
         {VIEW_CHOICES.map((c) => (
@@ -556,7 +558,7 @@ function ChatPanel() {
   async function change() {
     setError(null);
     try {
-      const folder = await chooseFolder('CLI 채팅 작업 폴더를 만들 위치를 고르세요');
+      const folder = await chooseFolder('작업실 작업 폴더를 만들 위치를 고르세요');
       if (folder) await saveSettings({ workspaceRoot: folder });
     } catch (e) {
       setError(errorText(e));
@@ -576,7 +578,7 @@ function ChatPanel() {
                 {root}
               </span>
               {!custom && ' (기본 위치)'}
-              <span style={{ display: 'block' }}>새 CLI 채팅은 이 폴더 아래에 채팅마다 폴더를 만듭니다. 이미 만든 채팅의 폴더는 옮기지 않습니다.</span>
+              <span style={{ display: 'block' }}>작업실은 이 폴더 아래에 채팅마다 폴더를 만듭니다. 이미 만든 채팅의 폴더는 옮기지 않습니다.</span>
             </>
           }
           control={
@@ -708,6 +710,78 @@ function PersonasPanel() {
         )}
       </SettingsCard>
 
+    </VStack>
+  );
+}
+
+function RolesPanel() {
+  const { roles, setRoles } = useApp();
+  const [draft, setDraft] = useState<Role | null>(null);
+
+  async function save() {
+    if (!draft?.name.trim()) return;
+    const exists = roles.some((r) => r.id === draft.id);
+    await setRoles(exists ? roles.map((r) => (r.id === draft.id ? draft : r)) : [...roles, draft]);
+    setDraft(null);
+  }
+  const field = (key: keyof Role, label: string, placeholder: string) => (
+    <TextInput label={label} isOptional={key !== 'name'} value={draft?.[key] ?? ''} onChange={(v) => draft && setDraft({ ...draft, [key]: v })} placeholder={placeholder} width="100%" />
+  );
+  const editor = draft && (
+    <VStack gap={3}>
+      {field('name', '이름', '예: 시니어 프로덕트 매니저')}
+      {field('title', '직무·역할', '예: PM')}
+      {field('career', '경력', '예: 15년')}
+      {field('expertise', '전문 분야', '예: B2B SaaS, 결제')}
+      {field('tendency', '판단 성향', '예: 데이터로 말하고, 범위를 좁히는 쪽을 택한다')}
+      <TextArea label="상세 행동 지침" isOptional value={draft.guide} onChange={(guide) => setDraft({ ...draft, guide })} rows={3} placeholder="예: 모든 제안에 성공 지표를 붙이고, 출시 후 측정 방법을 물어본다" />
+      <HStack gap={2}>
+        <Button label="저장" variant="primary" size="sm" clickAction={save} isDisabled={!draft.name.trim()} />
+        <Button label="취소" variant="secondary" size="sm" onClick={() => setDraft(null)} />
+      </HStack>
+    </VStack>
+  );
+  const isNew = draft && !roles.some((r) => r.id === draft.id);
+
+  return (
+    <VStack gap={5}>
+      <SettingsCard title="내 페르소나">
+        {roles.map((r) => (
+          <SettingsRow
+            key={r.id}
+            title={r.name}
+            icon={UserIcon}
+            description={[r.title, r.career && `경력 ${r.career}`, r.tendency].filter(Boolean).join(' · ')}
+            control={
+              <MoreMenu
+                label={`${r.name} 메뉴`}
+                size="sm"
+                items={[
+                  { label: '수정', onClick: () => setDraft(r) },
+                  { label: '삭제', variant: 'destructive' as const, onClick: () => setRoles(roles.filter((x) => x.id !== r.id)) },
+                ]}
+              />
+            }
+            detail={draft?.id === r.id ? editor : undefined}
+          />
+        ))}
+        {isNew ? (
+          <SettingsRow title="새 페르소나" icon={PlusIcon} detail={editor} />
+        ) : (
+          <ActionRow>
+            <Button
+              label="페르소나 추가"
+              variant="ghost"
+              size="sm"
+              icon={<Icon icon={PlusIcon} size="sm" />}
+              onClick={() => setDraft({ id: `r${Date.now()}`, name: '', title: '', career: '', expertise: '', tendency: '', guide: '' })}
+            />
+          </ActionRow>
+        )}
+      </SettingsCard>
+      <Text type="supporting" color="secondary">
+        페르소나는 AI의 판단 방식과 답하는 태도를 정하는 설정입니다. 실제 경력이나 자격, 실제 사용자 조사 결과를 뜻하지 않습니다.
+      </Text>
     </VStack>
   );
 }
@@ -914,6 +988,8 @@ function PanelBody({ panel }: { panel: PanelId }) {
       return <ChatPanel />;
     case 'personas':
       return <PersonasPanel />;
+    case 'roles':
+      return <RolesPanel />;
     case 'templates':
       return <TemplatesPanel />;
     case 'integrations':

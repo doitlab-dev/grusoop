@@ -4,26 +4,47 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { HStack, VStack } from '@astryxdesign/core/Layout';
-import { Text } from '@astryxdesign/core/Text';
-import { Button } from '@astryxdesign/core/Button';
-import { Token } from '@astryxdesign/core/Token';
+import type { ReactNode } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { api, type Seat } from '../api';
-import { AgentModelPicker } from './SeatPicker';
 
 type State = { kind: 'starting' } | { kind: 'running' } | { kind: 'exited'; code: number; idle?: boolean } | { kind: 'error'; message: string };
+
+// 작업실 화면 틀에 녹아들게 밝은 바탕을 쓴다. 어두운 바탕을 가정한 CLI의 흰·노란 글자는 읽히는 진한 색으로 바꾼다.
+const LIGHT_THEME = {
+  background: '#ffffff',
+  foreground: '#27272a',
+  cursor: '#18181b',
+  cursorAccent: '#ffffff',
+  selectionBackground: '#dbeafe',
+  black: '#18181b',
+  red: '#b91c1c',
+  green: '#15803d',
+  yellow: '#a16207',
+  blue: '#1d4ed8',
+  magenta: '#a21caf',
+  cyan: '#0e7490',
+  white: '#52525b',
+  brightBlack: '#71717a',
+  brightRed: '#dc2626',
+  brightGreen: '#16a34a',
+  brightYellow: '#b45309',
+  brightBlue: '#2563eb',
+  brightMagenta: '#c026d3',
+  brightCyan: '#0891b2',
+  brightWhite: '#3f3f46',
+};
 
 export function TerminalView({
   chatId,
   seat,
-  onSeatChange,
   onActivity,
+  status,
 }: {
   chatId: string;
   seat: Seat;
-  onSeatChange: (seat: Seat) => void;
   onActivity?: () => void; // CLI가 무언가 출력할 때 (작업 폴더 파일 목록을 다시 읽는 데 쓴다)
+  status?: ReactNode; // 아래 상태 줄에 함께 보일 것 (작업 폴더 등)
 }) {
   const box = useRef<HTMLDivElement>(null);
   const seatRef = useRef(seat);
@@ -43,7 +64,7 @@ export function TerminalView({
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
-      theme: { background: '#18181b', foreground: '#e4e4e7', cursor: '#e4e4e7', selectionBackground: '#3f3f46' },
+      theme: LIGHT_THEME,
     });
     const fit = new FitAddon();
     xterm.loadAddon(fit);
@@ -107,52 +128,36 @@ export function TerminalView({
   }, [chatId, restart]);
 
   const running = state.kind === 'running' || state.kind === 'starting';
+  const stateText =
+    state.kind === 'running'
+      ? '실행 중'
+      : state.kind === 'starting'
+        ? '여는 중'
+        : state.kind === 'exited'
+          ? state.idle
+            ? '오래 쓰지 않아 끝남'
+            : '끝남'
+          : '열지 못함';
 
   return (
-    <VStack gap={2}>
-      <HStack gap={2} align="center" wrap="wrap">
-        <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-          <AgentModelPicker seat={seat} onChange={onSeatChange} labelPrefix="터미널" withPersona={false} />
-        </div>
-        <Button label={running ? '이 AI로 새로 열기' : '다시 열기'} variant={running ? 'secondary' : 'primary'} size="sm" onClick={() => setRestart((n) => n + 1)} />
-        {state.kind === 'running' && info && (
-          <Button
-            label="터미널 끝내기"
-            variant="ghost"
-            size="sm"
-            clickAction={async () => {
-              await api.killTerm(info.termId);
-            }}
-          />
-        )}
-      </HStack>
-      <HStack gap={1.5} align="center" wrap="wrap">
-        <Token
-          label={
-            state.kind === 'running'
-              ? '실행 중'
-              : state.kind === 'starting'
-                ? '여는 중'
-                : state.kind === 'exited'
-                  ? state.idle
-                    ? '오래 쓰지 않아 끝남'
-                    : `끝남 · 코드 ${state.code}`
-                  : '열지 못함'
-          }
-          size="sm"
-          color={state.kind === 'running' ? 'green' : state.kind === 'error' ? 'red' : 'default'}
-        />
-        {info && (
-          <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip style={{ minWidth: 0, flex: '1 1 auto' }}>
-            <span className="mono">$ {info.command}</span>
-          </Text>
-        )}
-      </HStack>
+    <div className="ws-term">
       {state.kind === 'error' && <Banner status="error" title="터미널을 열지 못했습니다" description={state.message} />}
       <div ref={box} className="app-terminal" />
-      <Text type="supporting" color="secondary">
-        Claude·Codex는 채팅과 같은 CLI 세션을 이어 가고, 파일 수정은 작업 폴더 안으로 제한합니다. 그 밖의 명령은 CLI가 터미널에서 먼저 묻습니다. 터미널에서 CLI가 실행 중일 때는 채팅으로 보낼 수 없습니다.
-      </Text>
-    </VStack>
+      <div className="ws-status">
+        <span className={`ws-dot ${state.kind}`} aria-hidden="true" />
+        <span>{stateText}</span>
+        <span>{seat.label}{seat.model ? ` · ${seat.model}` : ''}</span>
+        {status}
+        <span className="ws-grow" />
+        <button type="button" className="ws-link" onClick={() => setRestart((n) => n + 1)} title={info?.command ? `$ ${info.command}` : undefined}>
+          {running ? '이 AI로 새로 열기' : '다시 열기'}
+        </button>
+        {state.kind === 'running' && info && (
+          <button type="button" className="ws-link" onClick={() => api.killTerm(info.termId).catch(() => {})}>
+            끝내기
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

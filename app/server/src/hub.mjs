@@ -23,6 +23,7 @@ export function broadcast(session, event) {
 // 사용자가 봐야 할 순간(끝남, 고를 차례, 실패)에 앱 전체로 알린다. 화면이 데스크톱 알림을 띄운다.
 const NOTICES = {
   done: () => ({ body: '토론이 끝나 결론이 정리되었습니다.' }),
+  'ideas-done': (_s, e) => ({ body: `아이디어 ${e.count}개가 나왔습니다. 토론할 아이디어를 고르세요.` }),
   'reviews-done': (s) => ({ body: `리뷰 의견 ${s.items.length}개가 모였습니다. 반영할 의견을 고르세요.` }),
   revised: () => ({ body: '문서 수정본이 나왔습니다.' }),
   candidates: (_s, e) => ({ body: `수정본 ${e.candidates.length}개가 나왔습니다. 비교해서 고르세요.` }),
@@ -90,4 +91,35 @@ export function extractJson(text, open = '{') {
 // AI가 문서 전체를 ```markdown 블록으로 감싸 보내면 벗겨 낸다
 export function stripFence(text) {
   return text.replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/m, '$1').trim();
+}
+
+// AI가 고친 문서(마크다운)를 다듬는다: 문서 조각을 감싼 코드 블록(```text 등)은 벗기고,
+// 표 안의 <br>은 ' / '로, 그 밖의 <br>은 줄바꿈으로 바꾸고, 내용 없는 글머리표 줄은 지운다.
+export function cleanDoc(text) {
+  const out = [];
+  let fence = null; // 지금 열려 있는 코드 블록의 언어
+  for (const line of String(text ?? '').split('\n')) {
+    const open = line.match(/^\s*```\s*([\w-]*)\s*$/);
+    if (open) {
+      if (fence === null) {
+        fence = open[1].toLowerCase();
+        // 문서 글을 감싼 블록(언어 없음, text, markdown)은 표시만 지운다. 진짜 코드 블록은 남긴다.
+        if (['', 'text', 'txt', 'markdown', 'md', 'plaintext'].includes(fence)) continue;
+      } else {
+        const wasDoc = ['', 'text', 'txt', 'markdown', 'md', 'plaintext'].includes(fence);
+        fence = null;
+        if (wasDoc) continue;
+      }
+      out.push(line);
+      continue;
+    }
+    if (fence !== null && !['', 'text', 'txt', 'markdown', 'md', 'plaintext'].includes(fence)) {
+      out.push(line);
+      continue;
+    }
+    if (/^\s*[-*+]\s*$/.test(line)) continue;
+    if (/^\s*\|/.test(line)) out.push(line.replace(/<br\s*\/?>/gi, ' / '));
+    else out.push(...line.replace(/<br\s*\/?>/gi, '\n').split('\n'));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
