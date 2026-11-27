@@ -1,7 +1,7 @@
 {
   "name": "grusoop",
   "productName": "Grusoop",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "여러 AI가 함께 토론하고 문서를 리뷰하는 데스크톱 앱",
   "author": "Grusoop",
   "private": true,
@@ -28,8 +28,7 @@
       "buildResources": "build"
     },
     "files": [
-      "main.mjs",
-      "updater.mjs",
+      "*.mjs",
       "preload.cjs",
       "package.json"
     ],
