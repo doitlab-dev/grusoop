@@ -1,1 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="124.5 145.5 750 750"><title>Grusoop</title><defs><clipPath id="ma"><circle cx="341" cy="719" r="172"/></clipPath><clipPath id="mb"><circle cx="452" cy="600" r="156"/></clipPath></defs><circle cx="341" cy="719" r="172" fill="#055F32"/><circle cx="452" cy="600" r="156" fill="#1EAE5E"/><circle cx="452" cy="600" r="156" fill="#043C1D" clip-path="url(#ma)"/><circle cx="556" cy="504" r="130" fill="#1EAE5E"/><circle cx="556" cy="504" r="130" fill="#055F32" clip-path="url(#mb)"/><circle cx="685" cy="375" r="86" fill="#00B800"/><path fill="#B0E347" d="M685 288A150 150 0 0 1 545 150A150 150 0 0 1 685 288Z"/><path fill="#B0E347" d="M685 288A150 150 0 0 0 825 150A150 150 0 0 0 685 288Z"/><g fill="#FFFFFF"><rect x="341" y="633" width="86" height="86"/><rect x="427" y="547" width="86" height="86"/><rect x="513" y="461" width="86" height="86"/><rect x="599" y="375" width="86" height="86"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360"><title>GRUSOOP D+ symbol</title><defs>
+<linearGradient id="top" x1="0.2" y1="0" x2=".65" y2="1"><stop stop-color="#44DF79"/><stop offset=".4" stop-color="#00B755"/><stop offset="1" stop-color="#006632"/></linearGradient>
+<linearGradient id="right" x1=".25" y1="0" x2=".85" y2="1"><stop stop-color="#188C59"/><stop offset=".55" stop-color="#00643B"/><stop offset="1" stop-color="#003D25"/></linearGradient>
+<linearGradient id="left" x1=".1" y1="0" x2=".75" y2="1"><stop stop-color="#3BE981"/><stop offset=".37" stop-color="#00BE5A"/><stop offset="1" stop-color="#008139"/></linearGradient>
+<linearGradient id="bar" x1=".2" y1="0" x2=".8" y2="1"><stop stop-color="#B9F55A"/><stop offset=".55" stop-color="#79D42C"/><stop offset="1" stop-color="#399B15"/></linearGradient>
+<linearGradient id="bottom" x1=".23" y1="0" x2=".66" y2="1"><stop stop-color="#C1FA66"/><stop offset=".43" stop-color="#8DE237"/><stop offset="1" stop-color="#42AF19"/></linearGradient>
+<radialGradient id="valley" cx=".45" cy=".6" r=".65"><stop stop-color="#097348"/><stop offset=".7" stop-color="#00532D"/><stop offset="1" stop-color="#004021"/></radialGradient>
+<clipPath id="outline"><path d="M180 12 C201 12 218 23 237 42 L328 133 C361 166 360 195 329 226 L228 327 C198 357 163 357 133 327 L32 226 C1 195 1 164 32 133 L124 41 C143 22 160 12 180 12Z"/></clipPath>
+</defs><g clip-path="url(#outline)">
+<path fill="url(#top)" d="M0 0H360V360H0Z"/>
+<path fill="url(#valley)" d="M116 191C112 152 131 126 161 111C186 99 210 105 240 103L310 162L291 279L142 303L103 231Z"/>
+<path fill="url(#right)" d="M200 134C221 108 237 87 268 88C300 87 320 105 346 131L367 163L365 300L254 306C277 254 280 213 260 187C244 165 221 164 180 166C185 154 191 145 200 134Z"/>
+<path fill="url(#left)" d="M7 149C29 117 49 111 73 117C102 124 125 144 123 170C119 197 119 220 140 238C154 250 170 249 187 249L165 324L35 318L0 228Z"/>
+<path fill="url(#bar)" d="M197 170C181 170 175 179 175 188C175 198 183 205 197 205H240C268 205 282 225 282 250V281L316 245C313 205 294 170 247 170Z"/>
+<path fill="url(#bottom)" d="M88 277C100 251 120 239 146 239C171 239 186 246 207 226C226 207 238 205 256 209C286 217 296 242 296 270L297 360H88Z"/>
+</g></svg>

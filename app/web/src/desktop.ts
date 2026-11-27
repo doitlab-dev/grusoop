@@ -20,6 +20,8 @@ interface DesktopBridge {
   pickFolder?: () => Promise<string | null>;
   // 끌어다 놓거나 고른 파일이 이 PC 어디에 있는지 (원본 옆에 복사본을 만들 때 쓴다)
   pathForFile?: (file: File) => string;
+  // 만든 HTML을 PDF로 바꿔 저장 창으로 저장한다 (저장하면 경로, 취소하면 null)
+  savePdf?: (html: string, fileName: string) => Promise<string | null>;
   update?: {
     state: () => Promise<UpdateState>;
     check: () => Promise<UpdateState>;

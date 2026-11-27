@@ -7,17 +7,15 @@ import { Token } from '@astryxdesign/core/Token';
 import { Divider } from '@astryxdesign/core/Divider';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Banner } from '@astryxdesign/core/Banner';
-import { FileInput } from '@astryxdesign/core/FileInput';
 import { Card } from '@astryxdesign/core/Card';
 import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentModelPicker, SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
-import { ImageAttach, LinkImport } from '../components/Attachments';
+import { AttachBar, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
 
 const ROUNDS = [2, 3, 4, 5];
-const ACCEPT = '.docx,.pdf,.pptx,.xlsx,.hwpx,.md,.txt';
 
 export function DebateSetup() {
   const { agents, personas, go } = useApp();
@@ -116,16 +114,7 @@ export function DebateSetup() {
         {fromIdeas && <Banner status="info" title="아이데이션에서 고른 아이디어입니다" description="주제와 참고자료(고른 아이디어)를 채워 두었습니다. 필요하면 고친 뒤 토론을 시작하세요." />}
         <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
 
-        <FileInput
-          label="참고자료"
-          isOptional
-          description="DOCX, PDF, PPTX, XLSX, HWPX, MD. 내용을 참가자 모두에게 함께 전달합니다."
-          value={files}
-          onChange={(v) => setFiles(Array.isArray(v) ? v : v ? [v] : [])}
-          accept={ACCEPT}
-          isMultiple
-          mode="dropzone"
-        />
+        <AttachBar label="참고자료" docs={files} onDocs={setFiles} images={images} onImages={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
 
         <VStack gap={2}>
           <LinkImport label="참고자료 링크" onImported={(doc) => setLinked((list) => [...list, doc])} />
@@ -138,7 +127,6 @@ export function DebateSetup() {
           )}
         </VStack>
 
-        <ImageAttach files={images} onChange={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
 
         <Divider />
 

@@ -149,7 +149,7 @@ app.get('/api/debates/:id', wrap(async (req, res) => {
 app.post('/api/debates/:id/continue', wrap(async (req, res) => {
   const s = await loadDebate(req.params.id);
   if (!s) throw new Error('토론을 찾을 수 없습니다.');
-  continueDebate(s, req.body ?? {});
+  await continueDebate(s, req.body ?? {});
   res.json({ ok: true });
 }));
 app.post('/api/debates/:id/interject', wrap(async (req, res) => {

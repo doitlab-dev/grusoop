@@ -17,10 +17,14 @@ const RUNNERS = {
   claude: {
     vendor: 'Anthropic',
     account: '구독 계정 · Claude Code',
+    // 버전을 고를 수 있게 모델 이름을 적고, 버전 없이 '항상 최신'으로 쓰는 별칭도 둔다 (예전에 고른 opus·sonnet·haiku도 그대로 쓰인다)
     models: async () => [
-      { id: 'opus', label: 'Opus' },
-      { id: 'sonnet', label: 'Sonnet' },
-      { id: 'haiku', label: 'Haiku' },
+      { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+      { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+      { id: 'opus', label: 'Opus (항상 최신)' },
+      { id: 'sonnet', label: 'Sonnet (항상 최신)' },
+      { id: 'haiku', label: 'Haiku (항상 최신)' },
     ],
     loginStatus: async () => {
       const r = await exec('claude', ['auth', 'status'], { timeoutMs: 15000 });
@@ -35,7 +39,8 @@ const RUNNERS = {
     images: true,
     command: (model, _tmp, images) => {
       const base = ['-p', '--tools', '', '--no-session-persistence', ...(model ? ['--model', model] : [])];
-      if (!images.length) return { bin: 'claude', args: base };
+      // JSON으로 받아야 답과 함께 토큰 수·예상 비용이 온다 (사용량 화면)
+      if (!images.length) return { bin: 'claude', args: [...base, '--output-format', 'json'], parse: parseClaudeResult };
       return {
         bin: 'claude',
         args: [...base, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
@@ -108,7 +113,7 @@ const RUNNERS = {
       bin: 'codex',
       args: [
         'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral',
-        '--color', 'never', '-o', path.join(tmp, 'last.txt'),
+        '--color', 'never', '--json', '-o', path.join(tmp, 'last.txt'),
         ...(model ? ['-m', model] : []),
         ...images.flatMap((img) => ['-i', img.path]),
         '-',
@@ -118,7 +123,7 @@ const RUNNERS = {
     // 실시간 출력: --json으로 진행 단계(중간 메시지, 읽기 전용 명령 실행)를 받는다. 최종 답은 그대로 파일에서 읽는다.
     live: (model, tmp, images) => {
       const cmd = RUNNERS.codex.command(model, tmp, images);
-      return { ...cmd, args: [...cmd.args.slice(0, -1), '--json', '-'], onLine: codexLine(tmp) };
+      return { ...cmd, onLine: codexLine(tmp) };
     },
     // 쓰기 모드: workspace-write 샌드박스로 작업 폴더(cwd) 안에만 쓸 수 있다. 네트워크는 기본으로 막혀 있다.
     // 기본값은 임시 폴더(/tmp, $TMPDIR)에도 쓰게 두므로 그 예외를 끈다.
@@ -646,7 +651,7 @@ async function invoke(agentId, model, prompt, { images = [], onEvent, signal, wo
     }
     // 토론·리뷰에서 한 번이라도 답했으면 연결된 것으로 본다
     if (!testResults.get(agentId)?.ok) recordTest(agentId, { ok: true });
-    recordUsage(agentId, { ok: true, ms: Date.now() - started });
+    recordUsage(agentId, { ok: true, ms: Date.now() - started, tokens: tokensOf(r.stdout) });
     return { text, session };
   } catch (err) {
     if (err.aborted) throw err;
@@ -739,12 +744,46 @@ const USAGE_FILE = path.join(ROOT, 'usage.json');
 const usage = await readFile(USAGE_FILE, 'utf8').then(JSON.parse).catch(() => ({}));
 let usageTimer = null;
 
-function recordUsage(agentId, { ok, ms, limited = false, error }) {
+// CLI가 답과 함께 알려 주는 토큰 수와 예상 비용 (Claude: result 줄, Codex: turn.completed 줄). 알려 주지 않는 AI는 null.
+function tokensOf(stdout = '') {
+  let t = null;
+  const add = (k, v) => {
+    if (!Number.isFinite(v)) return;
+    t ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+    t[k] += v;
+  };
+  for (const line of String(stdout).split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const e = parseLine(line);
+    if (e?.type === 'result' && e.usage) {
+      add('input', e.usage.input_tokens);
+      add('output', e.usage.output_tokens);
+      add('cacheRead', e.usage.cache_read_input_tokens);
+      add('cacheWrite', e.usage.cache_creation_input_tokens);
+      add('cost', e.total_cost_usd);
+    } else if (e?.type === 'turn.completed' && e.usage) {
+      // Codex의 input_tokens에는 캐시에서 읽은 토큰이 들어 있다
+      const cached = e.usage.cached_input_tokens ?? 0;
+      add('input', (e.usage.input_tokens ?? 0) - cached);
+      add('cacheRead', cached);
+      add('output', e.usage.output_tokens);
+    }
+  }
+  return t;
+}
+
+const TOKEN_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'cost'];
+
+function recordUsage(agentId, { ok, ms, limited = false, error, tokens = null }) {
   const day = new Date().toISOString().slice(0, 10);
   const a = (usage[agentId] ??= { days: {}, lastLimit: null });
   const d = (a.days[day] ??= { calls: 0, failures: 0, ms: 0 });
   d.calls += 1;
   d.ms += ms;
+  if (tokens) {
+    for (const k of TOKEN_KEYS) d[k] = (d[k] ?? 0) + (tokens[k] ?? 0);
+    d.counted = (d.counted ?? 0) + 1; // 토큰을 알려 준 호출 수
+  }
   if (!ok) d.failures += 1;
   if (limited) a.lastLimit = { at: new Date().toISOString(), message: String(error ?? '').slice(0, 300) };
   // 30일보다 오래된 날짜는 지운다
@@ -765,7 +804,11 @@ export function usageSummary() {
     const week = Object.entries(a.days).filter(([k]) => k >= weekAgo).map(([, d]) => d);
     const sum = (list, key) => list.reduce((n, d) => n + d[key], 0);
     const weekCalls = sum(week, 'calls');
+    const all = Object.values(a.days);
+    const total = (list) => Object.fromEntries([...TOKEN_KEYS, 'counted', 'calls'].map((k) => [k, list.reduce((n, d) => n + (d[k] ?? 0), 0)]));
     return {
+      tokensWeek: total(week),
+      tokensMonth: total(all),
       agentId,
       today: a.days[today]?.calls ?? 0,
       week: weekCalls,

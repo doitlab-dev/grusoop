@@ -28,9 +28,9 @@ export function Home() {
           </Text>
         </VStack>
 
-        <Grid columns={{ minWidth: 240 }} gap={4}>
-          <Card padding={4}>
-            <VStack gap={3}>
+        <Grid columns={{ minWidth: 320 }} gap={4}>
+          <Card padding={4} className="home-card">
+            <VStack gap={3} className="home-card-body">
               <LightBulbIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
@@ -40,15 +40,15 @@ export function Home() {
                   아이디어가 없어도 됩니다. 주제만 적으면 여러 AI가 서로의 답을 보지 않고 각자 아이디어를 냅니다. 마음에 드는 카드를 골라 토론으로 넘기세요.
                 </Text>
               </VStack>
-              <HStack gap={1.5} wrap="wrap">
+              <HStack gap={1.5} wrap="wrap" className="home-card-tags">
                 <Token label="AI별 3~10개" size="sm" />
                 <Token label="페르소나" size="sm" />
               </HStack>
               <Button label="아이디어 발굴하기" variant="primary" width="100%" onClick={() => go('ideation')} />
             </VStack>
           </Card>
-          <Card padding={4}>
-            <VStack gap={3}>
+          <Card padding={4} className="home-card">
+            <VStack gap={3} className="home-card-body">
               <ChatBubbleLeftRightIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
@@ -58,7 +58,7 @@ export function Home() {
                   주제를 던지면 AI들이 라운드를 돌며 의견을 내고 서로 반박합니다. 마지막에 사회자 AI가 합의점과 쟁점을 정리합니다.
                 </Text>
               </VStack>
-              <HStack gap={1.5} wrap="wrap">
+              <HStack gap={1.5} wrap="wrap" className="home-card-tags">
                 <Token label="참가자 2~6명" size="sm" />
                 <Token label="라운드 선택" size="sm" />
                 <Token label="관점·페르소나" size="sm" />
@@ -66,8 +66,8 @@ export function Home() {
               <Button label="토론 시작하기" variant="primary" width="100%" onClick={() => go('debate')} />
             </VStack>
           </Card>
-          <Card padding={4}>
-            <VStack gap={3}>
+          <Card padding={4} className="home-card">
+            <VStack gap={3} className="home-card-body">
               <DocumentTextIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
@@ -77,16 +77,16 @@ export function Home() {
                   기획서·정책·보고서 같은 문서를 올리면 리뷰어 AI들이 동시에 검토합니다. 반영할 의견을 고르면 원본은 그대로 두고 복사본을 원래 형식대로 고칩니다.
                 </Text>
               </VStack>
-              <HStack gap={1.5} wrap="wrap">
-                {['DOCX', 'PDF', 'PPTX', 'XLSX', 'HWPX', 'MD'].map((f) => (
+              <HStack gap={1.5} wrap="wrap" className="home-card-tags">
+                {['Word·PPT·Excel', 'PDF·한글·MD'].map((f) => (
                   <Token key={f} label={f} size="sm" />
                 ))}
               </HStack>
               <Button label="문서 올리기" variant="primary" width="100%" onClick={() => go('review')} />
             </VStack>
           </Card>
-          <Card padding={4}>
-            <VStack gap={3}>
+          <Card padding={4} className="home-card">
+            <VStack gap={3} className="home-card-body">
               <ChatBubbleOvalLeftEllipsisIcon width={24} height={24} aria-hidden="true" />
               <VStack gap={1}>
                 <Text as="h2" weight="bold">
@@ -96,7 +96,7 @@ export function Home() {
                   이 PC의 Claude·Codex와 대화하며 작업 폴더의 문서를 직접 만들고 고칩니다. 채팅과 터미널을 오가도 대화가 이어집니다.
                 </Text>
               </VStack>
-              <HStack gap={1.5} wrap="wrap">
+              <HStack gap={1.5} wrap="wrap" className="home-card-tags">
                 <Token label="채팅" size="sm" />
                 <Token label="터미널" size="sm" />
               </HStack>

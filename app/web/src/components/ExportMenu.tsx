@@ -10,6 +10,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Selector } from '@astryxdesign/core/Selector';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
 import { api, type IntegrationStatus } from '../api';
+import { downloadPdf } from '../pdf';
 import { useApp } from '../state';
 
 type Target = 'confluence' | 'notion' | 'jira';
@@ -53,6 +54,7 @@ export function ExportMenu({
         button={{ label: '내보내기', variant: 'secondary', size: 'sm' }}
         hasChevron
         items={[
+          { label: 'PDF 파일', onClick: () => downloadPdf(title, markdown, `${title.slice(0, 60)}.pdf`).catch((e) => alert(e instanceof Error ? e.message : String(e))) },
           ...extraItems,
           { label: 'Confluence 페이지로', onClick: () => setTarget('confluence') },
           { label: 'Notion 페이지로', onClick: () => setTarget('notion') },

@@ -1,5 +1,5 @@
 // 왼쪽 메뉴: 펼치면 메뉴와 지난 기록 목록, 접으면 아이콘 막대
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import {
@@ -160,6 +160,21 @@ export function Sidebar() {
   const [actionError, setActionError] = useState<string | null>(null);
   const section = route[0] ?? '';
   const currentHref = `#/${route.join('/')}`;
+
+  // 메뉴 막대의 '사이드바 접기/펼치기'
+  useEffect(() => {
+    const flip = () =>
+      setCollapsed((c) => {
+        try {
+          localStorage.setItem(COLLAPSED_KEY, c ? '0' : '1');
+        } catch {
+          // 저장이 막혀 있으면 이번 화면에서만 유지한다
+        }
+        return !c;
+      });
+    window.addEventListener('grusoop:toggle-sidebar', flip);
+    return () => window.removeEventListener('grusoop:toggle-sidebar', flip);
+  }, []);
 
   function toggle() {
     const next = !collapsed;

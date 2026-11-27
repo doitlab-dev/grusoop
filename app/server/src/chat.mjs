@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canWrite, runAgent, runWorkspaceAgent, terminalCommand, WORK_TMP } from './agents.mjs';
 import { openTerminal } from './system.mjs';
+import { summarizeTitle } from './titles.mjs';
 import { chatTerminal, killChatTerminals, startTerminal } from './terminal.mjs';
 import { randomUUID } from 'node:crypto';
 import { broadcast, createSession, emit, revive } from './hub.mjs';
@@ -123,7 +124,19 @@ export async function startChat({ seat, text, images = [], workspace, mode = 'ch
   session.workspace = workspace ? await checkFolder(workspace) : await defaultFolder(title, session.id);
   chats.set(session.id, session);
   if (handoff) await save(session);
-  else if (terminal) {
+  else if (!terminal && !givenTitle) {
+    // 첫 메시지가 길면 그 AI가 짧은 기록 제목을 짓는다 (사용자가 그 사이 이름을 바꿨으면 두지 않는다)
+    const first = session.title;
+    summarizeTitle(seat, text).then(async (t) => {
+      if (!t || session.title !== first || !chats.has(session.id)) return;
+      session.title = t;
+      emit(session, { type: 'renamed', title: t });
+      await save(session).catch(() => {});
+    });
+  }
+  if (handoff) {
+    // 리뷰·토론에서 넘어온 채팅은 첫 메시지 없이 연다
+  } else if (terminal) {
     await mkdir(session.workspace, { recursive: true });
     await save(session);
   } else await send(session, { text, images });

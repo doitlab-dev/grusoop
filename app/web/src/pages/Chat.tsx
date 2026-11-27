@@ -27,6 +27,7 @@ import {
 import {
   api,
   chooseFolder,
+  modelLabel,
   IMAGE_ACCEPT,
   imageUrl,
   isImageFile,
@@ -48,7 +49,7 @@ import { AgentIcon } from '../components/AgentIcon';
 import { AgentModelPicker } from '../components/SeatPicker';
 import { WorkFolder } from '../components/WorkFolder';
 import { TerminalView } from '../components/TerminalView';
-import { useDroppedFiles } from '../drop';
+import { useDroppedFiles, usePastedImages } from '../drop';
 
 type ChatEvent =
   | { type: 'message'; message: ChatMessage }
@@ -141,7 +142,10 @@ export function Chat({ id }: { id?: string }) {
           setLive((l) => l && applyLive(l, e.event));
           // 파일 도구를 쓰면 목록을 다시 읽는다 (CLI가 실제로 파일을 쓸 때까지 조금 기다린다)
           if (e.event.type === 'step' && e.event.kind === 'tool') setTimeout(() => setFilesKey((k) => k + 1), 1500);
-        } else if (e.type === 'renamed') setTitle(e.title);
+        } else if (e.type === 'renamed') {
+          setTitle(e.title);
+          refreshHistory();
+        }
         else if (e.type === 'handoff') {
           setHandoff(e.handoff);
           setWorkspace(e.workspace);
@@ -173,6 +177,8 @@ export function Chat({ id }: { id?: string }) {
     const imgs = dropped.filter(isImageFile);
     if (imgs.length) setImages((list) => [...list, ...imgs].slice(0, MAX_IMAGES));
   });
+  // 입력창에 이미지를 붙여넣기(⌘V·Ctrl+V)로 첨부한다
+  usePastedImages((imgs) => setImages((list) => [...list, ...imgs].slice(0, MAX_IMAGES)));
 
   const previews = useMemo(() => images.map((f) => URL.createObjectURL(f)), [images]);
   useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
@@ -449,7 +455,7 @@ export function Chat({ id }: { id?: string }) {
                         <div className="ws-status">
                           <span>
                             {seat?.label}
-                            {seat?.model ? ` · ${seat.model}` : ''}
+                            {seat?.model ? ` · ${modelLabel(seat.model)}` : ''}
                           </span>
                           {folderName && (
                             <span className="mono" title={workspace ?? ''}>
@@ -497,7 +503,7 @@ function SeatPill({ seat, onChange }: { seat: Seat; onChange: (s: Seat) => void 
       <button type="button" className="seat-pill" aria-expanded={open} onClick={() => setOpen(!open)}>
         <AgentIcon id={seat.agentId} name={seat.label} size={22} />
         <strong>{seat.label || 'AI 선택'}</strong>
-        {seat.model && <span className="seat-pill-model">{seat.model}</span>}
+        {seat.model && <span className="seat-pill-model">{modelLabel(seat.model)}</span>}
         <ChevronDownIcon width={14} height={14} aria-hidden="true" />
       </button>
       {open && (
@@ -565,7 +571,7 @@ function ReplyHeader({ seat, detail }: { seat?: Seat; detail?: string }) {
   return (
     <Text type="supporting">
       <strong>{seat?.label}</strong>
-      {seat?.model && <Text color="secondary"> · {seat.model}</Text>}
+      {seat?.model && <Text color="secondary"> · {modelLabel(seat.model)}</Text>}
       {detail && <Text color="secondary"> · {detail}</Text>}
     </Text>
   );

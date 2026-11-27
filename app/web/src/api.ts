@@ -46,6 +46,14 @@ export interface Role {
   guide: string; // 상세 행동 지침
 }
 
+// 화면에 보일 모델 이름: claude-opus-5-5 → Opus 5.5 (나머지는 그대로)
+export function modelLabel(id?: string | null) {
+  if (!id) return '';
+  const m = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/);
+  if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  return id;
+}
+
 // 화면에 보일 참가자 설정: '페르소나 · 관점'
 export function seatTag(seat?: { persona?: Persona | null; role?: Role | null } | null) {
   return [seat?.role?.name, seat?.persona?.name].filter(Boolean).join(' · ') || '자유 관점';
@@ -205,6 +213,19 @@ export interface Usage {
   failures: number;
   avgSeconds: number | null;
   lastLimit: { at: string; message: string } | null;
+  tokensWeek?: UsageTokens; // 최근 7일
+  tokensMonth?: UsageTokens; // 최근 30일
+}
+
+// CLI가 알려 준 토큰 수와 예상 비용 (counted: 토큰을 알려 준 호출 수)
+export interface UsageTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+  counted: number;
+  calls: number;
 }
 
 export interface IntegrationStatus {
@@ -375,7 +396,8 @@ export const api = {
   interject: (id: string, text: string, to: string | null = null) => post(`/api/debates/${id}/interject`, { text, to }),
   drafts: (id: string, writers: Seat[]) => post<DraftSet>(`/api/debates/${id}/drafts`, { writers }),
   replaceDebateSeat: (id: string, key: string, seat: Seat) => post(`/api/debates/${id}/seat`, { key, seat }),
-  continueDebate: (id: string, rounds: number, direction: string, participants?: Seat[]) => post(`/api/debates/${id}/continue`, { rounds, direction, participants }),
+  continueDebate: (id: string, rounds: number, direction: string, participants?: Seat[], extra?: { context?: string; images?: ImageUpload[] }) =>
+    post(`/api/debates/${id}/continue`, { rounds, direction, participants, ...extra }),
   templates: () => request<Template[]>('/api/templates'),
   saveTemplates: (list: Template[]) => request('/api/templates', { method: 'PUT', body: JSON.stringify(list) }),
   renameHistory: (id: string, title: string) => request(`/api/history/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),

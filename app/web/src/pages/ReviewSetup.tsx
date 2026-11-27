@@ -16,7 +16,7 @@ import { api, isImageFile, readFileBase64, REVIEW_DRAFT_KEY, toUploads, type Sea
 import { desktop } from '../desktop';
 import { Shell } from '../components/Shell';
 import { SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
-import { ImageAttach, LinkImport } from '../components/Attachments';
+import { AttachBar, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
 
@@ -204,7 +204,7 @@ export function ReviewSetup() {
           />
         </VStack>
 
-        <ImageAttach files={images} onChange={setImages} seats={seats} />
+        <AttachBar label="화면 시안·이미지" images={images} onImages={setImages} seats={seats} />
 
         <VStack gap={3}>
           {templates.length > 0 && (

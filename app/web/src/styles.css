@@ -2135,3 +2135,66 @@ button.side-link {
   0%, 48% { background: transparent; }
   56%, 100% { background: #ffffff; }
 }
+
+/* 홈 카드: 높이를 맞추고 버튼은 늘 맨 아래 */
+.home-card {
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-card-body {
+  flex: 1 1 auto;
+}
+
+.home-card-body > :last-child {
+  margin-top: auto;
+}
+
+.home-card-tags {
+  min-height: 24px;
+}
+
+/* 위 막대 고정: 화면 전체 대신 가운데 패널만 스크롤한다 */
+.shell:not(.bare) {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell:not(.bare) > .main {
+  min-height: 0;
+  height: 100vh;
+}
+
+.shell:not(.bare) .panel-wrap {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 설정 > 사용량: 토큰·비용 칸 */
+.usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+
+.usage-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+}
+
+.usage-tile strong {
+  font-size: 18px;
+}
+
+.usage-tile span {
+  font-size: 12px;
+  color: #6b6b73;
+}

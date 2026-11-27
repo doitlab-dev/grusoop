@@ -10,6 +10,7 @@ import { Grid } from '@astryxdesign/core/Grid';
 import { Markdown } from '@astryxdesign/core/Markdown';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type { Seat } from '../api';
+import { modelLabel } from '../api';
 import { AgentIcon } from './AgentIcon';
 
 export interface CompareOption {
@@ -36,7 +37,7 @@ function splitSections(text: string): Section[] {
 // 같은 AI를 여러 번 고른 경우 모델 이름으로 구분한다
 function seatName(seat: Seat, all: Seat[]) {
   const dup = all.filter((s) => s.label === seat.label).length > 1;
-  return dup && seat.model ? `${seat.label} · ${seat.model}` : seat.label;
+  return dup && seat.model ? `${seat.label} · ${modelLabel(seat.model)}` : seat.label;
 }
 
 export function CompareView({

@@ -96,6 +96,8 @@ export function setupUpdater({ getWindow, server }) {
   // 켜고 조금 뒤에 한 번, 그 뒤로 몇 시간마다 확인한다
   setTimeout(() => check(), 8000);
   setInterval(() => check(), CHECK_EVERY_MS);
+  // 메뉴의 '업데이트 확인'이 쓴다
+  return { enabled, check };
 }
 
 function releaseNotes(notes) {

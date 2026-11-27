@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { ReactNode } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
-import { api, type Seat } from '../api';
+import { api, modelLabel, type Seat } from '../api';
 
 type State = { kind: 'starting' } | { kind: 'running' } | { kind: 'exited'; code: number; idle?: boolean } | { kind: 'error'; message: string };
 
@@ -146,7 +146,7 @@ export function TerminalView({
       <div className="ws-status">
         <span className={`ws-dot ${state.kind}`} aria-hidden="true" />
         <span>{stateText}</span>
-        <span>{seat.label}{seat.model ? ` · ${seat.model}` : ''}</span>
+        <span>{seat.label}{seat.model ? ` · ${modelLabel(seat.model)}` : ''}</span>
         {status}
         <span className="ws-grow" />
         <button type="button" className="ws-link" onClick={() => setRestart((n) => n + 1)} title={info?.command ? `$ ${info.command}` : undefined}>

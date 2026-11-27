@@ -14,7 +14,7 @@ import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { XMarkIcon } from '@heroicons/react/24/outline';
-import { api, chooseFolder, seatTag, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
+import { api, chooseFolder, isImageFile, readFileBase64, seatTag, toUploads, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 import { useApp, usableAgents } from '../state';
@@ -25,7 +25,8 @@ import { SummaryView, Transcript, type TurnError } from '../components/Views';
 import { ShareDialog, type ShareSource } from '../components/ShareDialog';
 import { CompareView } from '../components/CompareView';
 import { ExportMenu } from '../components/ExportMenu';
-import { ImageStrip } from '../components/Attachments';
+import { AttachBar, ImageStrip } from '../components/Attachments';
+import { useDroppedFiles } from '../drop';
 
 type DebateEvent =
   | { type: 'round'; round: number }
@@ -36,8 +37,9 @@ type DebateEvent =
   | ({ type: 'moderator' } & TranscriptEntry)
   | { type: 'seat-replaced'; key: string; seat: Seat }
   | { type: 'participants'; participants: Seat[] }
+  | { type: 'renamed'; title: string }
   | { type: 'user'; round: number; text: string; to?: string | null; continuation?: boolean }
-  | { type: 'continued'; previous: DebateSummary | null; fromRound: number; rounds: number }
+  | { type: 'continued'; previous: DebateSummary | null; fromRound: number; rounds: number; images?: ImageRef[] }
   | { type: 'summary-start' }
   | { type: 'summary'; summary: DebateSummary }
   | { type: 'done' }
@@ -68,6 +70,15 @@ function ContinueCard({ id, participants }: { id: string; participants: Seat[] }
   // 참가자 바꾸기: 열면 지금 참가자로 시작해 AI·모델·관점을 바꾸거나 빼고 더한다
   const [seats, setSeats] = useState<Seat[] | null>(null);
   const current = participants.filter((p) => !p.left);
+  const [docs, setDocs] = useState<File[]>([]);
+  const [images, setImages] = useState<File[]>([]);
+  // 이어서 토론할 때도 끌어다 놓은 파일을 받는다 (이미지는 이미지로, 나머지는 자료로)
+  useDroppedFiles((dropped) => {
+    const imgs = dropped.filter(isImageFile);
+    if (imgs.length) setImages((list) => [...list, ...imgs].slice(0, 6));
+    const more = dropped.filter((f) => !isImageFile(f));
+    if (more.length) setDocs((list) => [...list, ...more]);
+  });
   return (
     <Card padding={4} variant="muted">
       <VStack gap={3}>
@@ -99,13 +110,18 @@ function ContinueCard({ id, participants }: { id: string; participants: Seat[] }
             clickAction={async () => {
               setError(null);
               try {
-                await api.continueDebate(id, rounds, direction, seats ?? undefined);
+                let context = '';
+                for (const f of docs) context += `\n## ${f.name}\n${(await api.parseFile(f.name, await readFileBase64(f))).text}\n`;
+                await api.continueDebate(id, rounds, direction, seats ?? undefined, { context, images: await toUploads(images) });
+                setDocs([]);
+                setImages([]);
               } catch (e) {
                 setError(e instanceof Error ? e.message : String(e));
               }
             }}
           />
         </HStack>
+        <AttachBar label="더할 자료" docs={docs} onDocs={setDocs} images={images} onImages={setImages} seats={current} />
         {seats === null ? (
           <div>
             <Button label="참가자 바꾸기" variant="ghost" size="sm" onClick={() => setSeats(current.map((p) => ({ ...p })))} />
@@ -301,6 +317,9 @@ export function DebateRoom({ id }: { id: string }) {
           setModerating(null);
           break;
         }
+        case 'renamed':
+          refreshHistory();
+          break;
         case 'seat-replaced':
           setBase((b) =>
             b &&
@@ -330,6 +349,7 @@ export function DebateRoom({ id }: { id: string }) {
           setErrors([]);
           setFatal(null);
           setStopping(false);
+          if (e.images) setBase((b) => b && { ...b, images: e.images });
           setPhase('running');
           setBase((b) => b && { ...b, rounds: e.rounds });
           refreshHistory();

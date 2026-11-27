@@ -35,3 +35,23 @@ export function useDroppedFiles(onFiles: (files: File[]) => void) {
     };
   }, []);
 }
+
+// 클립보드의 이미지를 붙여넣기(⌘V·Ctrl+V)로 받는다. 글을 붙여넣을 때는 건드리지 않는다. onImages가 null이면 듣지 않는다.
+export function usePastedImages(onImages: ((files: File[]) => void) | null) {
+  const latest = useRef(onImages);
+  latest.current = onImages;
+  const on = Boolean(onImages);
+  useEffect(() => {
+    if (!on) return;
+    const paste = (e: ClipboardEvent) => {
+      const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+      if (!files.length || !latest.current) return;
+      e.preventDefault();
+      // 클립보드 이미지는 이름이 image.png로 같아서 시각을 붙여 구분한다
+      const stamp = Date.now();
+      latest.current(files.map((f, i) => new File([f], f.name && f.name !== 'image.png' ? f.name : `붙여넣은-이미지-${stamp}-${i + 1}.${f.type.split('/')[1] || 'png'}`, { type: f.type })));
+    };
+    document.addEventListener('paste', paste);
+    return () => document.removeEventListener('paste', paste);
+  }, [on]);
+}

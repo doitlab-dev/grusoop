@@ -1,5 +1,6 @@
 // 아이디어 토론: 참가자들이 라운드마다 앞선 발언을 보고 의견을 내고, 사회자가 정리한다
 import { runAgent } from './agents.mjs';
+import { summarizeTitle } from './titles.mjs';
 import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
 import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
 
@@ -138,6 +139,7 @@ export async function startDebate({ topic, context = '', participants, rounds = 
   session.images = await saveImages(session.id, images);
   debates.set(session.id, session);
   launch(session);
+  autoTitle(session);
   return session;
 }
 
@@ -154,6 +156,12 @@ export function replaceSeat(session, key, seat) {
   emit(session, { type: 'seat-replaced', key, seat: key === 'moderator' ? session.moderator : session.participants.find((x) => x.key === key) });
 }
 
+// 긴 주제는 사회자 AI가 짧은 기록 제목으로 줄인다 (사용자가 그 사이 이름을 바꿨으면 두지 않는다)
+async function autoTitle(session) {
+  const title = await summarizeTitle(session.moderator ?? session.participants[0], session.topic);
+  if (title && !session.title) renameDebate(session.id, title);
+}
+
 function launch(session) {
   run(session).catch((err) => {
     session.status = 'error';
@@ -164,9 +172,16 @@ function launch(session) {
 // 끝난 토론을 이어 간다. 지금 결론은 conclusions에 남기고, 사용자가 아쉬운 점(direction)을 적어 라운드를 더 돈 뒤 다시 정리한다.
 // participants: 이어서 토론할 참가자 (주면 바꾼다). 기존 참가자는 key를 그대로 두고 AI·모델·관점을 바꿀 수 있고,
 // key가 없으면 새 참가자, 목록에 없는 기존 참가자는 빠진다(앞선 발언은 남는다).
-export function continueDebate(session, { rounds = 1, direction = '', participants } = {}) {
+// context: 이어가며 더한 자료(첨부 문서에서 뽑은 글), images: 더한 이미지
+export async function continueDebate(session, { rounds = 1, direction = '', participants, context = '', images = [] } = {}) {
   if (session.status !== 'done') throw new Error('끝난 토론만 이어서 토론할 수 있습니다.');
   if (participants) setParticipants(session, participants);
+  if (String(context).trim()) session.context = `${session.context ?? ''}\n\n[토론을 이어가며 더한 자료]\n${String(context).slice(0, 40000)}`.trim();
+  if (images.length) {
+    const have = session.images ?? [];
+    if (have.length + images.length > 12) throw new Error('이미지는 토론 하나에 12장까지 붙일 수 있습니다.');
+    session.images = [...have, ...(await saveImages(session.id, images, have.length))];
+  }
   const extra = Math.min(Math.max(Number(rounds) || 1, 1), 3);
   const fromRound = session.rounds + 1;
   const previous = session.summary;
@@ -177,7 +192,7 @@ export function continueDebate(session, { rounds = 1, direction = '', participan
   session.drafts = null;
   session.stopRequested = false;
   session.status = 'running';
-  emit(session, { type: 'continued', previous, fromRound, rounds: session.rounds });
+  emit(session, { type: 'continued', previous, fromRound, rounds: session.rounds, images: session.images ?? [] });
   if (direction.trim()) {
     const entry = { round: fromRound, speaker: 'user', text: direction.trim(), continuation: true };
     session.transcript.push(entry);
@@ -481,7 +496,7 @@ async function run(session) {
   }
   // 기록 파일을 먼저 쓰고 끝난 것으로 표시한다. 그 사이에 앱이 꺼져도 결론이 사라지지 않는다.
   await saveHistory(session, {
-    title: session.topic,
+    title: session.title ?? session.topic,
     meta: `참가자 ${session.participants.length}명 · ${session.rounds}라운드${session.conclusions?.length ? ` · 이어서 ${session.conclusions.length}번` : ''}`,
     data: {
       topic: session.topic,

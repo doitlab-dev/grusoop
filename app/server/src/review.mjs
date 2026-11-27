@@ -2,6 +2,7 @@
 // 수정본은 버전으로 쌓이고, 수정본에 단 코멘트로 다시 고칠 수 있다. 수정 담당을 여럿 고르면 결과를 비교해 고른다.
 import path from 'node:path';
 import { runAgent } from './agents.mjs';
+import { summarizeTitle } from './titles.mjs';
 import { cleanDoc, createSession, emit, extractJson, revive } from './hub.mjs';
 import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide } from './store.mjs';
 
@@ -169,6 +170,10 @@ export async function startReview({ docName, docText, request = '', reviewers, i
   session.sourcePath = session.source && typeof sourcePath === 'string' && path.isAbsolute(sourcePath) ? sourcePath : null;
   reviews.set(session.id, session);
   launch(session);
+  // 붙여넣은 글은 파일 이름이 없어 첫 리뷰어가 내용으로 제목을 짓는다
+  if (!source?.base64 && session.docName === '붙여넣은 문서') {
+    summarizeTitle(session.reviewers[0], docText.slice(0, 4000)).then((t) => t && !session.title && renameReview(session.id, t));
+  }
   return session;
 }
 
@@ -473,7 +478,7 @@ async function addVersion(session, v) {
   session.candidates = null;
   const latest = session.versions.at(-1);
   await saveHistory(session, {
-    title: session.docName,
+    title: session.title ?? session.docName,
     meta: `리뷰어 ${session.reviewers.length}명 · 의견 ${latest.itemIds?.length ?? 0}개 반영${n > 1 ? ` · 수정본 ${n}개` : ''}`,
     data: {
       docName: session.docName,

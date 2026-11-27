@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('grusoop', {
   focus: () => ipcRenderer.send('grusoop:focus'),
   setBadge: (count) => ipcRenderer.send('grusoop:badge', Number(count) || 0),
   pickFolder: () => ipcRenderer.invoke('grusoop:pick-folder'),
+  savePdf: (html, fileName) => ipcRenderer.invoke('grusoop:save-pdf', String(html), String(fileName)),
   // 사용자가 고른 파일의 경로 (리뷰한 원본 옆에 복사본을 만들 때). 경로를 모르면 빈 문자열
   pathForFile: (file) => {
     try {

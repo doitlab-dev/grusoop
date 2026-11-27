@@ -20,6 +20,7 @@ import { Switch } from '@astryxdesign/core/Switch';
 import { Token } from '@astryxdesign/core/Token';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Banner } from '@astryxdesign/core/Banner';
@@ -617,40 +618,85 @@ function ChatPanel() {
   );
 }
 
+const compact = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n)));
+
 function UsagePanel() {
   const { agents } = useApp();
   const [usage, setUsage] = useState<Usage[] | null>(null);
+  const [range, setRange] = useState<'week' | 'month'>('week');
   useEffect(() => {
     api.usage().then(setUsage).catch(() => setUsage([]));
   }, []);
   const name = (id: string) => agents?.find((a) => a.id === id)?.name ?? id;
-  const rows = (usage ?? []).filter((u) => u.week > 0 || u.lastLimit).sort((a, b) => b.week - a.week);
+  const rows = (usage ?? []).filter((u) => u.week > 0 || u.lastLimit || (u.tokensMonth?.calls ?? 0) > 0).sort((a, b) => b.week - a.week);
   if (!usage) return <Spinner size="sm" />;
   return (
-    <SettingsCard title="AI별 호출">
+    <VStack gap={5}>
+      <HStack gap={2} align="center">
+        <SegmentedControl label="기간" value={range} onChange={(v) => setRange(v as 'week' | 'month')} size="sm">
+          <SegmentedControlItem value="week" label="최근 7일" />
+          <SegmentedControlItem value="month" label="최근 30일" />
+        </SegmentedControl>
+        <Text type="supporting" color="secondary">
+          그루숲에서 부른 것만 셉니다. 터미널에서 직접 쓴 사용량은 빠집니다.
+        </Text>
+      </HStack>
       {rows.length ? (
-        rows.map((u) => (
-          <SettingsRow
-            key={u.agentId}
-            title={name(u.agentId)}
-            icon={<AgentIcon id={u.agentId} name={name(u.agentId)} size={20} />}
-            titleAccessory={u.lastLimit ? <Token label="한도 오류 있음" size="sm" color="orange" /> : undefined}
-            description={
-              <>
-                오늘 {u.today}회 · 최근 7일 {u.week}회 · 실패 {u.failures}회{u.avgSeconds != null ? ` · 평균 응답 ${u.avgSeconds}초` : ''}
-                {u.lastLimit && (
-                  <span style={{ display: 'block' }}>
-                    마지막 한도 오류 {new Date(u.lastLimit.at).toLocaleString('ko-KR')} · {u.lastLimit.message}
-                  </span>
-                )}
-              </>
-            }
-          />
-        ))
+        rows.map((u) => {
+          const t = range === 'week' ? u.tokensWeek : u.tokensMonth;
+          const tiles = t?.counted
+            ? [
+                ['입력 토큰', compact(t.input)],
+                ['출력 토큰', compact(t.output)],
+                ['캐시 읽기', compact(t.cacheRead)],
+                ['캐시 쓰기', compact(t.cacheWrite)],
+                ['캐시 재사용률', t.input + t.cacheRead ? `${Math.round((t.cacheRead / (t.input + t.cacheRead)) * 100)}%` : '-'],
+                ...(t.cost ? [['예상 API 비용', `$${t.cost.toFixed(2)}`]] : []),
+              ]
+            : [];
+          return (
+            <SettingsCard key={u.agentId} title={name(u.agentId)}>
+              <SettingsRow
+                title={`호출 ${range === 'week' ? u.week : (t?.calls ?? u.week)}회`}
+                icon={<AgentIcon id={u.agentId} name={name(u.agentId)} size={20} />}
+                titleAccessory={u.lastLimit ? <Token label="한도 오류 있음" size="sm" color="orange" /> : undefined}
+                description={
+                  <>
+                    오늘 {u.today}회 · 최근 7일 실패 {u.failures}회{u.avgSeconds != null ? ` · 평균 응답 ${u.avgSeconds}초` : ''}
+                    {u.lastLimit && (
+                      <span style={{ display: 'block' }}>
+                        마지막 한도 오류 {new Date(u.lastLimit.at).toLocaleString('ko-KR')} · {u.lastLimit.message}
+                      </span>
+                    )}
+                  </>
+                }
+              />
+              {tiles.length > 0 ? (
+                <div className="usage-tiles">
+                  {tiles.map(([label, value]) => (
+                    <div key={label} className="usage-tile">
+                      <strong>{value}</strong>
+                      <span>{label}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <SettingsRow title="토큰 정보 없음" icon={ChartBarIcon} description="이 AI는 답할 때 토큰 수를 알려 주지 않거나, 아직 토큰을 기록한 호출이 없습니다. (토큰은 0.4.1부터 기록합니다)" />
+              )}
+              {t?.cost ? (
+                <Text type="supporting" color="secondary">
+                  예상 비용은 Claude가 알려 준 API 요금 기준입니다. 구독 요금제를 쓰면 실제로 청구되는 금액과 다릅니다.
+                </Text>
+              ) : null}
+            </SettingsCard>
+          );
+        })
       ) : (
-        <SettingsRow title="아직 기록이 없습니다" icon={ChartBarIcon} description="토론이나 리뷰를 하면 AI별로 쌓입니다." />
+        <SettingsCard title="AI별 사용량">
+          <SettingsRow title="아직 기록이 없습니다" icon={ChartBarIcon} description="토론이나 리뷰를 하면 AI별로 쌓입니다." />
+        </SettingsCard>
       )}
-    </SettingsCard>
+    </VStack>
   );
 }
 

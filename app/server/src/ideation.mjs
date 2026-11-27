@@ -1,6 +1,7 @@
 // AI 아이데이션: 주제·목표·제약을 주면 여러 AI가 서로의 답을 보지 않고 각자 아이디어를 낸다.
 // 사용자는 아이디어 카드를 골라 기존 AI 토론으로 넘긴다. 발굴은 다양성, 토론은 검증·수렴에 집중한다.
 import { runAgent } from './agents.mjs';
+import { summarizeTitle } from './titles.mjs';
 import { createSession, emit, extractJson, revive } from './hub.mjs';
 import { dropLive, getHistory, loadLive, saveHistory, seatAgents, seatGuide } from './store.mjs';
 
@@ -74,6 +75,12 @@ export async function startIdeation({ topic, brief = '', seats = [], count = 5 }
   ideations.set(session.id, session);
   emit(session, { type: 'started' });
   run(session);
+  summarizeTitle(session.seats[0], session.topic).then((t) => {
+    if (!t || session.title) return;
+    renameIdeation(session.id, t);
+    // 아이디어가 먼저 끝나 이미 저장했으면 기록 제목도 바꾼다
+    if (session.status === 'done') persist(session);
+  });
   return session;
 }
 

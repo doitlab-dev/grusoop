@@ -115,7 +115,10 @@ export function IdeationRoom({ id }: { id: string }) {
         else if (e.type === 'ideas-done') {
           setInfo((s) => s && { ...s, status: 'done' });
           refreshHistory();
-        } else if (e.type === 'renamed') setInfo((s) => s && { ...s, title: e.title });
+        } else if (e.type === 'renamed') {
+          setInfo((s) => s && { ...s, title: e.title });
+          refreshHistory();
+        }
       },
       () => {},
     );

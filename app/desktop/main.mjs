@@ -2,10 +2,12 @@
 // 화면과 서버 코드는 브라우저로 쓰던 것(app/web, app/server)을 그대로 쓴다.
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setupUpdater } from './updater.mjs';
+import { setupMenu } from './menu.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // 설치본은 Resources/grusoop 아래에, 개발 중에는 저장소에 있는 파일을 쓴다 (둘 다 같은 폴더 구조)
@@ -121,6 +123,20 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.on('grusoop:focus', showWindow);
   // 창이 뒤에 있는 동안 온 알림 수를 Dock(Mac) 아이콘에 띄운다
   ipcMain.on('grusoop:badge', (_e, count) => app.setBadgeCount(count));
+  // 결과를 PDF로 저장: 화면이 만든 HTML을 숨은 창에 띄워 PDF로 찍고, 저장 위치를 묻는다
+  ipcMain.handle('grusoop:save-pdf', async (_e, html, fileName) => {
+    const r = await dialog.showSaveDialog(win, { title: 'PDF로 저장', defaultPath: path.join(app.getPath('documents'), fileName), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (r.canceled || !r.filePath) return null;
+    const page = new BrowserWindow({ show: false, webPreferences: { javascript: false, offscreen: true } });
+    try {
+      await page.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdf = await page.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
+      await writeFile(r.filePath, pdf);
+      return r.filePath;
+    } finally {
+      page.destroy();
+    }
+  });
   // CLI 채팅의 작업 폴더 고르기 (고르지 않으면 null)
   ipcMain.handle('grusoop:pick-folder', async () => {
     const r = await dialog.showOpenDialog(win, { title: '작업 폴더 고르기', properties: ['openDirectory', 'createDirectory'] });
@@ -133,7 +149,8 @@ if (!app.requestSingleInstanceLock()) {
       const port = await startServer();
       baseUrl = `http://127.0.0.1:${port}/`;
       createWindow(server.restartInfo?.());
-      setupUpdater({ getWindow: () => win, server: () => server });
+      const updater = setupUpdater({ getWindow: () => win, server: () => server });
+      setupMenu({ getWindow: () => win, showWindow, checkUpdate: updater?.enabled ? () => updater.check(true) : null });
     } catch (err) {
       dialog.showErrorBox('Grusoop을 시작하지 못했습니다', String(err?.stack ?? err));
       app.quit();

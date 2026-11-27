@@ -1,62 +1,18 @@
 // 토론·리뷰에 붙이는 자료: 화면 시안 이미지, Confluence·Jira·Notion 링크로 가져오는 문서
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { FileInput } from '@astryxdesign/core/FileInput';
 import { Banner } from '@astryxdesign/core/Banner';
 import { IconButton } from '@astryxdesign/core/IconButton';
-import { XMarkIcon } from '@heroicons/react/24/outline';
+import { PaperClipIcon, PhotoIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { Token } from '@astryxdesign/core/Token';
+import { isMac, usePastedImages } from '../drop';
 import { api, IMAGE_ACCEPT, imageUrl, type ImageRef, type Seat } from '../api';
 import { useApp } from '../state';
 
 const MAX_IMAGES = 6;
-
-export function ImageAttach({ files, onChange, seats }: { files: File[]; onChange: (files: File[]) => void; seats: Seat[] }) {
-  const { agents } = useApp();
-  const previews = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
-  // 이미지를 못 보는 AI가 끼어 있으면 미리 알린다
-  const blind = [...new Set(seats.filter((s) => agents?.find((a) => a.id === s.agentId)?.images === false).map((s) => s.label))];
-
-  return (
-    <VStack gap={2}>
-      <FileInput
-        label="화면 시안·이미지"
-        isOptional
-        description={`PNG, JPG, GIF, WEBP · ${MAX_IMAGES}장까지, 한 장에 5MB까지. 이미지를 볼 수 있는 AI는 문서와 함께 봅니다.`}
-        value={files}
-        onChange={(v) => onChange((Array.isArray(v) ? v : v ? [v] : []).slice(0, MAX_IMAGES))}
-        accept={IMAGE_ACCEPT}
-        isMultiple
-        maxFiles={MAX_IMAGES}
-        mode="dropzone"
-      />
-      {files.length > 0 && (
-        <HStack gap={2} wrap="wrap">
-          {files.map((f, i) => (
-            <div key={`${f.name}-${i}`} className="thumb">
-              <img src={previews[i]} alt={f.name} />
-              <IconButton
-                label={`${f.name} 빼기`}
-                variant="secondary"
-                size="sm"
-                icon={<XMarkIcon width={12} height={12} />}
-                onClick={() => onChange(files.filter((_, j) => j !== i))}
-              />
-            </div>
-          ))}
-        </HStack>
-      )}
-      {files.length > 0 && blind.length > 0 && (
-        <Text type="supporting" color="secondary">
-          {blind.join(', ')}은(는) 이미지를 볼 수 없어 글만 보고 판단합니다.
-        </Text>
-      )}
-    </VStack>
-  );
-}
 
 // 진행 화면에서 첨부 이미지를 작게 보여 준다
 export function ImageStrip({ sessionId, images }: { sessionId: string; images: ImageRef[] }) {
@@ -113,3 +69,78 @@ export function LinkImport({ onImported, label = '문서 링크' }: { onImported
     </VStack>
   );
 }
+
+// 작은 첨부 막대: 참고 문서와 이미지를 버튼으로 고르거나, 끌어다 놓거나, 이미지는 ⌘V(Ctrl+V)로 붙여넣는다
+export function AttachBar({
+  docs,
+  onDocs,
+  images,
+  onImages,
+  seats = [],
+  label = '첨부',
+}: {
+  docs?: File[];
+  onDocs?: (files: File[]) => void;
+  images?: File[];
+  onImages?: (files: File[]) => void;
+  seats?: Seat[];
+  label?: string;
+}) {
+  const { agents } = useApp();
+  const docRef = useRef<HTMLInputElement>(null);
+  const imgRef = useRef<HTMLInputElement>(null);
+  const previews = useMemo(() => (images ?? []).map((f) => URL.createObjectURL(f)), [images]);
+  useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
+  const addImages = (more: File[]) => onImages?.([...(images ?? []), ...more].slice(0, MAX_IMAGES));
+  usePastedImages(onImages ? addImages : null);
+  const blind = [...new Set(seats.filter((s) => agents?.find((a) => a.id === s.agentId)?.images === false).map((s) => s.label))];
+
+  return (
+    <VStack gap={2}>
+      <HStack gap={2} align="center" wrap="wrap">
+        <Text weight="semibold">{label}</Text>
+        <Text type="supporting" color="secondary">
+          선택 사항
+        </Text>
+        <span style={{ flexGrow: 1 }} />
+        {onDocs && (
+          <>
+            <input ref={docRef} type="file" hidden multiple accept={DOC_ACCEPT} onChange={(e) => (onDocs([...(docs ?? []), ...(e.target.files ?? [])]), (e.target.value = ''))} />
+            <Button label="파일" variant="secondary" size="sm" icon={<PaperClipIcon width={14} height={14} />} onClick={() => docRef.current?.click()} />
+          </>
+        )}
+        {onImages && (
+          <>
+            <input ref={imgRef} type="file" hidden multiple accept={IMAGE_ACCEPT} onChange={(e) => (addImages([...(e.target.files ?? [])]), (e.target.value = ''))} />
+            <Button label="이미지" variant="secondary" size="sm" icon={<PhotoIcon width={14} height={14} />} onClick={() => imgRef.current?.click()} isDisabled={(images?.length ?? 0) >= MAX_IMAGES} />
+          </>
+        )}
+      </HStack>
+      {(docs?.length ?? 0) + (images?.length ?? 0) > 0 ? (
+        <HStack gap={2} wrap="wrap" align="center">
+          {(docs ?? []).map((f, i) => (
+            <Token key={`${f.name}-${i}`} label={f.name} size="md" onRemove={() => onDocs?.((docs ?? []).filter((_, j) => j !== i))} />
+          ))}
+          {(images ?? []).map((f, i) => (
+            <div key={`${f.name}-${i}`} className="thumb small">
+              <img src={previews[i]} alt={f.name} />
+              <IconButton label={`${f.name} 빼기`} variant="secondary" size="sm" icon={<XMarkIcon width={12} height={12} />} onClick={() => onImages?.((images ?? []).filter((_, j) => j !== i))} />
+            </div>
+          ))}
+        </HStack>
+      ) : (
+        <Text type="supporting" color="secondary">
+          {onDocs ? 'DOCX, PDF, PPTX, XLSX, HWPX, MD 문서와 ' : ''}
+          {onImages ? `화면 시안 같은 이미지(${MAX_IMAGES}장까지)` : ''}를 버튼으로 고르거나 창에 끌어다 놓으세요.{onImages ? ` 이미지는 ${isMac ? '⌘V' : 'Ctrl+V'}로 붙여넣어도 됩니다.` : ''}
+        </Text>
+      )}
+      {(images?.length ?? 0) > 0 && blind.length > 0 && (
+        <Text type="supporting" color="secondary">
+          {blind.join(', ')}은(는) 이미지를 볼 수 없어 글만 보고 판단합니다.
+        </Text>
+      )}
+    </VStack>
+  );
+}
+
+export const DOC_ACCEPT = '.docx,.pdf,.pptx,.xlsx,.hwpx,.md,.txt';
