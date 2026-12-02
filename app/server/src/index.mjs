@@ -8,7 +8,7 @@ import { chatTerminal, getTerminal, killAllTerminals, killTerminal, resizeTermin
 import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debateContext, draftsFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
 import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
-import { busyIdeations, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, startIdeation } from './ideation.mjs';
+import { busyIdeations, continueIdeation, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, sayIdeation, startIdeation, stopIdeation, wrapIdeation } from './ideation.mjs';
 import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
 import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview } from './review.mjs';
 import { forgetShare, setShare, shareStatus } from './share.mjs';
@@ -133,6 +133,37 @@ app.get('/api/ideations/:id/stream', async (req, res) => {
   if (!s) return res.status(404).end();
   stream(s, req, res);
 });
+// 사용자 말, 더 이어 가기, 멈추기, 정리해 줘
+async function ideationOr404(req, res) {
+  const s = await loadIdeation(req.params.id);
+  if (!s) res.status(404).json({ error: '아이데이션을 찾을 수 없습니다.' });
+  return s;
+}
+app.post('/api/ideations/:id/say', wrap(async (req, res) => {
+  const s = await ideationOr404(req, res);
+  if (!s) return;
+  sayIdeation(s, req.body?.text);
+  res.json({ ok: true });
+}));
+app.post('/api/ideations/:id/continue', wrap(async (req, res) => {
+  const s = await ideationOr404(req, res);
+  if (!s) return;
+  continueIdeation(s);
+  res.json({ ok: true });
+}));
+app.post('/api/ideations/:id/stop', wrap(async (req, res) => {
+  const s = await ideationOr404(req, res);
+  if (!s) return;
+  stopIdeation(s);
+  res.json({ ok: true });
+}));
+app.post('/api/ideations/:id/wrap', wrap(async (req, res) => {
+  const s = await ideationOr404(req, res);
+  if (!s) return;
+  if (s.status === 'running') throw new Error('AI들이 이야기하는 중입니다. 멈춘 뒤에 정리해 주세요.');
+  wrapIdeation(s);
+  res.json({ ok: true });
+}));
 
 app.post('/api/debates', wrap(async (req, res) => res.json({ id: (await startDebate(req.body)).id })));
 app.get('/api/debates/:id/stream', async (req, res) => {

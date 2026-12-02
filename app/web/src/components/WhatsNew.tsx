@@ -7,32 +7,26 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.4.0';
+export const WHATS_NEW_VERSION = '0.4.3';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
 const SLIDES: Slide[] = [
   {
-    title: '리뷰 의견을 원본 형식 그대로 반영',
-    body: '고른 의견이 작업실로 넘어가고, 원본 옆에 복사본(_reviewed)을 만들어 Claude·Codex가 Word·PPT·Excel 그대로 고칩니다. 원본은 건드리지 않습니다.',
-    scene: SceneReview,
+    title: '함께 발굴하기가 단톡방처럼',
+    body: '가벼운 것부터 무거운 것까지 뭐든 던져 보세요. AI들이 서로 주고받다가 방향이 갈리면 물어봅니다. 아무 때나 끼어들 수 있고, "정리해 줘"로 나온 아이디어를 모을 수 있어요.',
+    go: { label: '이야기해 보기', path: 'ideation' },
+    scene: SceneIdeaChat,
   },
   {
-    title: '함께 발굴하기',
-    body: '아이디어가 없어도 됩니다. 주제만 적으면 여러 AI가 서로의 답을 보지 않고 각자 아이디어를 냅니다. 고른 카드는 바로 토론으로 넘어갑니다.',
-    go: { label: '아이디어 발굴하기', path: 'ideation' },
-    scene: SceneIdeas,
+    title: '이미지 붙여넣기와 PDF 내보내기',
+    body: '토론·리뷰·작업실에 파일과 이미지를 끌어다 놓거나 붙여 넣어 첨부합니다. 토론 결과와 리뷰 수정본은 PDF로 내보낼 수 있고, 기록 제목은 AI가 짧게 요약해 붙입니다.',
+    scene: SceneAttach,
   },
   {
-    title: '관점과 페르소나를 따로',
-    body: '무엇을 중심으로 볼지(관점)와 누구로서 볼지(페르소나)를 참가자마다 고릅니다. 토론을 이어갈 때 참가자를 바꾸거나 더할 수도 있습니다.',
-    scene: ScenePersona,
-  },
-  {
-    title: '새 작업실',
-    body: '채팅과 터미널이 한 화면에서 이어집니다. 토론 결과도 작업실로 넘겨 바로 문서로 만들 수 있습니다.',
-    go: { label: '작업실 열기', path: 'chat' },
-    scene: SceneWorkspace,
+    title: '모델 버전과 AI별 사용량',
+    body: 'Claude는 Opus·Sonnet·Haiku 5.5처럼 모델 버전을 직접 고를 수 있습니다. 설정 > 사용량에서 AI별 토큰과 예상 비용을 확인하세요.',
+    scene: SceneUsage,
   },
 ];
 
@@ -75,95 +69,59 @@ export function WhatsNew({ onClose, onGo }: { onClose: () => void; onGo: (path: 
 
 /* ── 장면들: 3초마다 되풀이 ── */
 
-function SceneReview() {
-  return (
-    <div className="sc sc-review">
-      <div className="sc-file">
-        <span className="sc-file-icon">DOCX</span>
-        서비스기획서.docx
-        <span className="sc-lock">원본 보호</span>
-      </div>
-      <div className="sc-arrow" />
-      <div className="sc-file sc-copy">
-        <span className="sc-file-icon">DOCX</span>
-        서비스기획서_reviewed.docx
-        <div className="sc-lines">
-          <i />
-          <i className="sc-edit" />
-          <i />
-          <i className="sc-edit sc-edit2" />
-        </div>
-      </div>
-      <div className="sc-done">의견 8건 반영됨</div>
-    </div>
-  );
-}
-
-function SceneIdeas() {
-  const cols = [
-    ['QR 스탬프', '픽업 예약', '동네 패스'],
-    ['두 번째 방문 쿠폰', '요일 예약', '카페 모임'],
-    ['단골 랭킹', '원두 구독', '빈 시간 할인'],
+function SceneIdeaChat() {
+  const lines: [string, string][] = [
+    ['Claude', '방탈출 카페에서 팀 대결 어때요?'],
+    ['Codex', 'Claude님, 저는 해물전골 놓고 노래 맞히기요!'],
+    ['Claude', '그럼 2차는 볼링으로 이어 가도 좋겠어요.'],
   ];
   return (
-    <div className="sc sc-ideas">
-      {cols.map((col, c) => (
-        <div key={c} className="sc-col">
-          <div className="sc-ai">{['Claude', 'Codex', 'Gemini'][c]}</div>
-          {col.map((t, r) => (
-            <div key={t} className={`sc-card${c === 0 && r === 0 ? ' sc-pick' : ''}`} style={{ animationDelay: `${0.15 + r * 0.25 + c * 0.1}s` }}>
-              {t}
-            </div>
-          ))}
+    <div className="sc sc-ichat">
+      {lines.map(([who, text], k) => (
+        <div key={k} className="sc-bub" style={{ animationDelay: `${0.1 + k * 0.45}s` }}>
+          <b>{who}</b> {text}
         </div>
       ))}
-      <div className="sc-cta">토론하기 →</div>
-    </div>
-  );
-}
-
-function ScenePersona() {
-  return (
-    <div className="sc sc-persona">
-      {['Claude', 'Codex'].map((ai, k) => (
-        <div key={ai} className="sc-row">
-          <span className="sc-chip">{ai}</span>
-          <span className="sc-select sc-roll">
-            <span className={k ? 'sc-roll-b' : 'sc-roll-a'}>
-              <em>CEO</em>
-              <em>프로덕트 매니저</em>
-              <em>보안 전문가</em>
-            </span>
-          </span>
-          <span className="sc-select">{k ? '사용자 관점' : '사업 관점'}</span>
-        </div>
-      ))}
-      <div className="sc-row sc-new">
-        <span className="sc-chip">+ 참가자</span>
-        <span className="sc-select">비판적 검토자</span>
+      <div className="sc-ask">
+        <span>2차까지 길게</span>
+        <span className="sc-ask-pick">일찍 끝내기</span>
       </div>
     </div>
   );
 }
 
-function SceneWorkspace() {
+function SceneAttach() {
   return (
-    <div className="sc sc-ws">
-      <div className="sc-pill">Claude · Opus</div>
-      <div className="sc-toggle">
-        <span className="sc-t-chat" />
-        <span className="sc-t-term" />
-      </div>
-      <div className="sc-chat">
-        <div className="sc-me">결론대로 정책서 초안 써줘</div>
+    <div className="sc sc-attach">
+      <div className="sc-box">
+        <span className="sc-thumb" />
+        <span className="sc-thumb sc-thumb2" />
         <div className="sc-ai-line" />
-        <div className="sc-ai-line short" />
       </div>
-      <div className="sc-term">
-        <div>&gt; 표에 재시도 횟수 칸도 넣어 줘</div>
-        <div className="sc-ok">● Update(정책서.md)</div>
-      </div>
-      <div className="sc-input" />
+      <div className="sc-pdf">PDF로 내보내기</div>
+      <div className="sc-title-chip">기록 제목 · 팀 회식 메뉴 고민</div>
     </div>
   );
 }
+
+function SceneUsage() {
+  const rows: [string, string, string][] = [
+    ['Claude · Opus 5.5', '84%', '12.4만 토큰'],
+    ['Codex', '52%', '7.6만 토큰'],
+    ['Claude · Haiku 5.5', '24%', '3.1만 토큰'],
+  ];
+  return (
+    <div className="sc sc-usage">
+      {rows.map(([name, w, n], k) => (
+        <div key={name} className="sc-urow">
+          <span className="sc-uname">{name}</span>
+          <span className="sc-ubar">
+            <i style={{ width: w, animationDelay: `${0.1 + k * 0.2}s` }} />
+          </span>
+          <span className="sc-unum">{n}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+

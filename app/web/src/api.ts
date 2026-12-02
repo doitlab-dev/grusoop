@@ -410,8 +410,12 @@ export const api = {
   resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
   resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
   startReview: (body: unknown) => post<{ id: string }>('/api/reviews', body),
-  startIdeation: (body: { topic: string; brief: string; seats: Seat[]; count: number }) => post<{ id: string }>('/api/ideations', body),
+  startIdeation: (body: { topic: string; seats: Seat[] }) => post<{ id: string }>('/api/ideations', body),
   ideation: (id: string) => request<IdeationInfo>(`/api/ideations/${id}`),
+  sayIdeation: (id: string, text: string) => post<{ ok: true }>(`/api/ideations/${id}/say`, { text }),
+  continueIdeation: (id: string) => post<{ ok: true }>(`/api/ideations/${id}/continue`, {}),
+  stopIdeation: (id: string) => post<{ ok: true }>(`/api/ideations/${id}/stop`, {}),
+  wrapIdeation: (id: string) => post<{ ok: true }>(`/api/ideations/${id}/wrap`, {}),
   revise: (id: string, body: unknown) => post(`/api/reviews/${id}/revise`, body),
   handoff: (id: string, body: { itemIds: string[]; extra: string; seat: Seat; mode: AgentView; folder?: string }) => post<{ id: string }>(`/api/reviews/${id}/handoff`, body),
   debateHandoff: (id: string, body: { seat: Seat; mode: AgentView; folder?: string }) => post<{ id: string }>(`/api/debates/${id}/handoff`, body),
@@ -463,24 +467,39 @@ export const REVIEW_DRAFT_KEY = 'grusoop.reviewDraft';
 // 아이데이션에서 고른 아이디어를 새 토론 화면으로 넘길 때
 export const DEBATE_DRAFT_KEY = 'grusoop.debateDraft';
 
-// AI 아이데이션: AI마다 따로 낸 아이디어
+// 함께 발굴하기: 예전(카드 방식) 기록의 아이디어
 export interface Idea {
   id: string;
   title: string;
   summary: string;
-  why: string;
+  why?: string;
+}
+
+// 함께 발굴하기 대화. from: 'user' | 'wrap'(정리) | 'error' | 자리 key(a1, a2…)
+export interface IdeationMessage {
+  id: string;
+  from: string;
+  text: string;
+  at: string;
+  seat?: string;
+  ask?: { question: string; options: string[] };
+  ideas?: Idea[];
+  limited?: boolean;
 }
 
 export interface IdeationInfo {
   id: string;
   title: string;
   topic: string;
-  brief: string;
-  count: number;
   seats: Seat[];
-  results: { seat: string; state: 'running' | 'done' | 'error'; ideas: Idea[]; error?: string; limited?: boolean }[];
-  status: 'running' | 'done';
+  status: 'running' | 'waiting' | 'done';
   createdAt: string;
+  typing?: string | null;
+  messages: IdeationMessage[];
+  // 예전 카드 방식 기록 (읽기 전용)
+  legacy?: boolean;
+  brief?: string;
+  results?: { seat: string; state: 'running' | 'done' | 'error'; ideas: Idea[]; error?: string; limited?: boolean }[];
 }
 
 export function saveBlob(blob: Blob, fileName: string) {

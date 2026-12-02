@@ -37,14 +37,14 @@ export function Home() {
                   함께 발굴하기
                 </Text>
                 <Text type="supporting" color="secondary">
-                  아이디어가 없어도 됩니다. 주제만 적으면 여러 AI가 서로의 답을 보지 않고 각자 아이디어를 냅니다. 마음에 드는 카드를 골라 토론으로 넘기세요.
+                  가벼운 것부터 무거운 것까지 뭐든 던져 보세요. AI들이 단톡방처럼 주고받다가 방향이 갈리면 물어봅니다. 마음에 든 아이디어는 토론으로 넘길 수 있어요.
                 </Text>
               </VStack>
               <HStack gap={1.5} wrap="wrap" className="home-card-tags">
-                <Token label="AI별 3~10개" size="sm" />
-                <Token label="페르소나" size="sm" />
+                <Token label="채팅" size="sm" />
+                <Token label="가볍게" size="sm" />
               </HStack>
-              <Button label="아이디어 발굴하기" variant="primary" width="100%" onClick={() => go('ideation')} />
+              <Button label="아이디어 이야기하기" variant="primary" width="100%" onClick={() => go('ideation')} />
             </VStack>
           </Card>
           <Card padding={4} className="home-card">

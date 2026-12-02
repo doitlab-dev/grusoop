@@ -24,6 +24,9 @@ export function broadcast(session, event) {
 const NOTICES = {
   done: () => ({ body: '토론이 끝나 결론이 정리되었습니다.' }),
   'ideas-done': (_s, e) => ({ body: `아이디어 ${e.count}개가 나왔습니다. 토론할 아이디어를 고르세요.` }),
+  'ideation-ask': (_s, e) => ({ body: `AI가 묻습니다: ${e.question}` }),
+  'ideation-pause': () => ({ body: 'AI들이 잠깐 멈췄습니다. 더 이어 갈지 골라 주세요.' }),
+  wrapped: (_s, e) => ({ body: `나온 아이디어 ${e.count}개를 정리했습니다.` }),
   'reviews-done': (s) => ({ body: `리뷰 의견 ${s.items.length}개가 모였습니다. 반영할 의견을 고르세요.` }),
   revised: () => ({ body: '문서 수정본이 나왔습니다.' }),
   candidates: (_s, e) => ({ body: `수정본 ${e.candidates.length}개가 나왔습니다. 비교해서 고르세요.` }),
