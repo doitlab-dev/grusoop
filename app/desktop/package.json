@@ -1,7 +1,7 @@
 {
   "name": "grusoop",
   "productName": "Grusoop",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "여러 AI가 함께 토론하고 문서를 리뷰하는 데스크톱 앱",
   "author": "Grusoop",
   "private": true,
@@ -43,17 +43,6 @@
         "to": "grusoop/app/server/src"
       },
       {
-        "from": "../server/node_modules",
-        "to": "grusoop/app/server/node_modules",
-        "filter": [
-          "**/*",
-          "!**/{test,tests,__tests__}/**",
-          "!**/_rels/**",
-          "!**/*.{md,map}",
-          "!node-pty/{deps,src}/**"
-        ]
-      },
-      {
         "from": "../web/dist",
         "to": "grusoop/app/web/dist"
       },
@@ -74,7 +63,22 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
-      "notarize": true
+      "notarize": true,
+      "extraResources": [
+        {
+          "from": "../server/node_modules",
+          "to": "grusoop/app/server/node_modules",
+          "filter": [
+            "**/*",
+            "!**/{test,tests,__tests__}/**",
+            "!**/_rels/**",
+            "!**/*.{md,map}",
+            "!node-pty/{deps,src}/**",
+            "!node-pty/prebuilds/win32-*/**",
+            "!**/*.pdb"
+          ]
+        }
+      ]
     },
     "dmg": {
       "title": "Grusoop ${version}"
@@ -82,7 +86,22 @@
     "win": {
       "target": "zip",
       "icon": "build/icon.png",
-      "artifactName": "Grusoop-${version}-windows-${arch}.${ext}"
+      "artifactName": "Grusoop-${version}-windows-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "../server/node_modules",
+          "to": "grusoop/app/server/node_modules",
+          "filter": [
+            "**/*",
+            "!**/{test,tests,__tests__}/**",
+            "!**/_rels/**",
+            "!**/*.{md,map}",
+            "!node-pty/{deps,src}/**",
+            "!node-pty/prebuilds/darwin-*/**",
+            "!**/*.pdb"
+          ]
+        }
+      ]
     },
     "appx": {
       "applicationId": "Grusoop",

@@ -7,26 +7,37 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.4.3';
+export const WHATS_NEW_VERSION = '0.4.4';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
 const SLIDES: Slide[] = [
   {
-    title: '함께 발굴하기가 단톡방처럼',
-    body: '가벼운 것부터 무거운 것까지 뭐든 던져 보세요. AI들이 서로 주고받다가 방향이 갈리면 물어봅니다. 아무 때나 끼어들 수 있고, "정리해 줘"로 나온 아이디어를 모을 수 있어요.',
-    go: { label: '이야기해 보기', path: 'ideation' },
-    scene: SceneIdeaChat,
+    title: 'AI 조합 프리셋과 주제 다듬기',
+    body: '자주 쓰는 AI·모델·관점 조합을 프리셋으로 저장해 토론·리뷰·발굴에서 한 번에 불러오세요. 주제가 막연하면 "주제 다듬기"를 누르세요. AI가 한두 가지를 되묻고 더 또렷한 주제로 바꿔 줍니다.',
+    go: { label: '토론에서 써 보기', path: 'debate' },
+    scene: ScenePreset,
   },
   {
-    title: '이미지 붙여넣기와 PDF 내보내기',
-    body: '토론·리뷰·작업실에 파일과 이미지를 끌어다 놓거나 붙여 넣어 첨부합니다. 토론 결과와 리뷰 수정본은 PDF로 내보낼 수 있고, 기록 제목은 AI가 짧게 요약해 붙입니다.',
-    scene: SceneAttach,
+    title: '리뷰 반영 확인',
+    body: '수정본이 나오면 "반영 확인"을 누르세요. 같은 리뷰어들이 고른 의견이 실제로 반영됐는지 다시 보고 해결·일부 반영·미해결로 알려 줍니다.',
+    scene: SceneRecheck,
   },
   {
-    title: '모델 버전과 AI별 사용량',
-    body: 'Claude는 Opus·Sonnet·Haiku 5.5처럼 모델 버전을 직접 고를 수 있습니다. 설정 > 사용량에서 AI별 토큰과 예상 비용을 확인하세요.',
-    scene: SceneUsage,
+    title: '프로젝트로 묶고 본문까지 검색',
+    body: '흩어진 발굴·토론·리뷰 기록을 프로젝트로 묶고, 중요한 기록은 위에 고정하세요. 검색은 제목뿐 아니라 발언·의견 본문까지 찾고, 종류별로 걸러 볼 수 있습니다.',
+    scene: SceneOrganize,
+  },
+  {
+    title: '의사결정 로그',
+    body: '끝난 토론의 추천안과 다음 할 일을 한 화면에 모았습니다. 실제로 어떻게 정했는지 확정·보류·폐기와 메모로 남겨 두세요.',
+    go: { label: '의사결정 로그 열기', path: 'decisions' },
+    scene: SceneDecisions,
+  },
+  {
+    title: '이어 하기와 공유 링크 의견',
+    body: '중단되거나 답을 기다리는 작업은 홈의 "이어 하기"에서 바로 이어 가세요. 링크로 공유한 기록에는 받은 사람이 로그인 없이 의견을 남길 수 있고, 공유 창에서 모아 봅니다.',
+    scene: SceneComments,
   },
 ];
 
@@ -69,59 +80,91 @@ export function WhatsNew({ onClose, onGo }: { onClose: () => void; onGo: (path: 
 
 /* ── 장면들: 3초마다 되풀이 ── */
 
-function SceneIdeaChat() {
-  const lines: [string, string][] = [
-    ['Claude', '방탈출 카페에서 팀 대결 어때요?'],
-    ['Codex', 'Claude님, 저는 해물전골 놓고 노래 맞히기요!'],
-    ['Claude', '그럼 2차는 볼링으로 이어 가도 좋겠어요.'],
-  ];
+type Row = { text: string; sub?: string; badge?: string; tone?: 'ok' | 'warn' | 'bad' | 'plain' };
+
+// 카드가 한 줄씩 나타나는 장면 (위에 칩 줄을 둘 수 있다)
+function SceneRows({ chips, rows }: { chips?: string[]; rows: Row[] }) {
   return (
-    <div className="sc sc-ichat">
-      {lines.map(([who, text], k) => (
-        <div key={k} className="sc-bub" style={{ animationDelay: `${0.1 + k * 0.45}s` }}>
-          <b>{who}</b> {text}
+    <div className="sc sc-list">
+      {chips && (
+        <div className="sc-chips">
+          {chips.map((c, k) => (
+            <span key={c} className={k === 0 ? 'on' : undefined}>
+              {c}
+            </span>
+          ))}
         </div>
-      ))}
-      <div className="sc-ask">
-        <span>2차까지 길게</span>
-        <span className="sc-ask-pick">일찍 끝내기</span>
-      </div>
-    </div>
-  );
-}
-
-function SceneAttach() {
-  return (
-    <div className="sc sc-attach">
-      <div className="sc-box">
-        <span className="sc-thumb" />
-        <span className="sc-thumb sc-thumb2" />
-        <div className="sc-ai-line" />
-      </div>
-      <div className="sc-pdf">PDF로 내보내기</div>
-      <div className="sc-title-chip">기록 제목 · 팀 회식 메뉴 고민</div>
-    </div>
-  );
-}
-
-function SceneUsage() {
-  const rows: [string, string, string][] = [
-    ['Claude · Opus 5.5', '84%', '12.4만 토큰'],
-    ['Codex', '52%', '7.6만 토큰'],
-    ['Claude · Haiku 5.5', '24%', '3.1만 토큰'],
-  ];
-  return (
-    <div className="sc sc-usage">
-      {rows.map(([name, w, n], k) => (
-        <div key={name} className="sc-urow">
-          <span className="sc-uname">{name}</span>
-          <span className="sc-ubar">
-            <i style={{ width: w, animationDelay: `${0.1 + k * 0.2}s` }} />
+      )}
+      {rows.map((r, k) => (
+        <div key={r.text} className="sc-li" style={{ animationDelay: `${0.1 + k * 0.4}s` }}>
+          <span className="sc-li-text">
+            {r.text}
+            {r.sub && <small>{r.sub}</small>}
           </span>
-          <span className="sc-unum">{n}</span>
+          {r.badge && <span className={`sc-badge ${r.tone ?? 'plain'}`}>{r.badge}</span>}
         </div>
       ))}
     </div>
   );
 }
 
+function ScenePreset() {
+  return (
+    <SceneRows
+      chips={['출시 전 검증팀', '임원 보고 리뷰팀']}
+      rows={[
+        { text: '요금제 바꿀까', sub: 'AI: 어떤 서비스의 요금제인가요?' },
+        { text: '팀 구독 플랜을 사용량 기준으로 바꿀지 검토해 주세요', badge: '다듬은 주제', tone: 'ok' },
+      ]}
+    />
+  );
+}
+
+function SceneRecheck() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '본인 확인 절차가 없습니다', badge: '해결', tone: 'ok' },
+        { text: '링크 유효 기간이 모호합니다', badge: '일부 반영', tone: 'warn' },
+        { text: '재설정 후 알림이 빠졌습니다', badge: '미해결', tone: 'bad' },
+      ]}
+    />
+  );
+}
+
+function SceneOrganize() {
+  return (
+    <SceneRows
+      chips={['결제 개편 3', '온보딩 2', '전체']}
+      rows={[
+        { text: '📌 결제 정책서 리뷰' },
+        { text: '구독 요금제 개편', sub: '발언 · …환불 수수료는 첫 달만 면제…' },
+      ]}
+    />
+  );
+}
+
+function SceneDecisions() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '3단계 요금제 + 연간 결제 20% 할인', sub: '12월 1일 · 구독 요금제 개편', badge: '확정', tone: 'ok' },
+        { text: '가입 단계를 3단계로 줄이기', sub: 'Q1 데이터 보고 다시 결정', badge: '보류', tone: 'warn' },
+      ]}
+    />
+  );
+}
+
+function SceneComments() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '구독 요금제 개편', sub: '함께 생각하기 · 중단됨', badge: '이어서 하기', tone: 'plain' },
+        { text: '김PM: 할인 폭은 재무팀 확인이 필요해요', sub: '공유 링크 의견' },
+        { text: '익명: 결론 좋네요, 일정만 공유 부탁드려요', sub: '공유 링크 의견' },
+      ]}
+    />
+  );
+}
+
+/* (지난 버전 장면은 지웠다. 필요하면 git 기록에서 꺼낸다) */

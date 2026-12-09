@@ -1,6 +1,6 @@
 // 로컬 서버(app/server)와 주고받는 데이터 형태와 호출 함수
 import { desktop } from './desktop';
-import type { ShareAccess, ShareSnapshot, ShareStatus } from './share-types';
+import type { ShareAccess, ShareComment, ShareSnapshot, ShareStatus } from './share-types';
 
 export type AgentStatus = 'ready' | 'untested' | 'login' | 'error' | 'blocked' | 'not-installed';
 
@@ -147,6 +147,16 @@ export interface Version {
   editor?: Seat;
   editors?: Seat[];
   at: string | null;
+  check?: VersionCheck; // 반영 확인 결과
+}
+
+// 반영 확인: 수정본에 반영하기로 한 의견마다 리뷰어가 다시 본 판정
+export type CheckState = 'resolved' | 'partial' | 'unresolved';
+export interface VersionCheck {
+  at: string;
+  total: number;
+  results: Record<string, { state: CheckState; reason: string; reviewer: string }>;
+  errors: { reviewer: string; message: string; limited?: boolean }[];
 }
 
 // 수정본의 특정 부분(quote)에 단 요청
@@ -170,12 +180,35 @@ export interface Template {
   personaIds?: string[];
 }
 
+// AI 조합 프리셋: 자리마다 AI·모델·관점·페르소나, 토론이면 라운드·발언 순서·사회자까지
+export interface PresetSeat {
+  agentId: string;
+  model: string;
+  personaId?: string | null;
+  roleId?: string | null;
+}
+
+export interface Preset {
+  id: string;
+  name: string;
+  seats: PresetSeat[];
+  rounds?: number;
+  order?: string;
+  moderator?: { agentId: string; model: string } | null;
+}
+
+// 주제 다듬기 결과: 짧은 질문(답 예시 포함)과 고쳐 쓴 글
+export interface TopicRefinement {
+  questions: { q: string; options: string[] }[];
+  topic: string;
+}
+
 export interface DebateInfo {
   id: string;
   topic: string;
   participants: Seat[];
   rounds: number;
-  order: 'sequential' | 'parallel';
+  order: 'sequential' | 'parallel' | 'moderated';
   moderator: Seat;
   status: 'running' | 'interrupted' | 'done' | 'error';
   transcript: TranscriptEntry[];
@@ -204,6 +237,8 @@ export interface ReviewInfo {
   sourcePath: string | null; // 데스크톱 앱에서 원본이 있던 경로
   reviewerStatus: Record<string, { state: 'pending' | 'running' | 'done' | 'error'; message?: string; limited?: boolean; empty?: boolean }>;
   reviseError: string | null;
+  checking: number | null; // 반영 확인 중인 수정본 번호
+  checkError: { n: number; message: string } | null;
 }
 
 export interface Usage {
@@ -355,6 +390,7 @@ export interface HistoryEntry {
   agents: HistoryAgent[];
   running?: boolean;
   interrupted?: boolean; // 앱이 꺼져 멈춘 토론·리뷰
+  waiting?: boolean; // 사용자 차례 (리뷰 의견 고르기, 정리 전 아이데이션)
 }
 
 export interface HistoryAgent {
@@ -364,6 +400,45 @@ export interface HistoryAgent {
 
 export interface HistoryRecord extends HistoryEntry {
   data: Record<string, unknown>;
+}
+
+// 기록 정리: 프로젝트 묶음과 상단 고정
+export interface Project {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface Organize {
+  projects: Project[];
+  members: Record<string, string>; // 기록 id → 프로젝트 id
+  pinned: string[];
+}
+
+export interface SearchHit {
+  id: string;
+  kind: HistoryEntry['kind'];
+  title: string;
+  createdAt: string;
+  where: string; // 어디서 찾았는지 (제목, 발언, 결론, 의견, 메시지 …)
+  snippet: string;
+}
+
+export type DecisionStatus = 'open' | 'confirmed' | 'onhold' | 'dropped';
+
+export interface Decision {
+  id: string;
+  title: string;
+  topic: string;
+  createdAt: string;
+  recommendation: string;
+  rationale: string;
+  agreements: string[];
+  nextActions: string[];
+  status: DecisionStatus;
+  memo: string;
+  decidedAt: string | null;
+  projectId: string | null;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -399,13 +474,31 @@ export const api = {
   continueDebate: (id: string, rounds: number, direction: string, participants?: Seat[], extra?: { context?: string; images?: ImageUpload[] }) =>
     post(`/api/debates/${id}/continue`, { rounds, direction, participants, ...extra }),
   templates: () => request<Template[]>('/api/templates'),
+  presets: () => request<Preset[]>('/api/presets'),
+  savePresets: (list: Preset[]) => request<Preset[]>('/api/presets', { method: 'PUT', body: JSON.stringify(list) }),
+  refineTopic: (body: { kind: 'debate' | 'review'; topic: string; agentId: string; model?: string; answers?: { q: string; a: string }[] }) =>
+    post<TopicRefinement>('/api/refine-topic', body),
   saveTemplates: (list: Template[]) => request('/api/templates', { method: 'PUT', body: JSON.stringify(list) }),
   renameHistory: (id: string, title: string) => request(`/api/history/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   deleteHistory: (id: string) => request(`/api/history/${id}`, { method: 'DELETE' }),
+  searchHistory: (q: string, kind?: string, signal?: AbortSignal) =>
+    request<SearchHit[]>(`/api/history/search?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`, { signal }),
+  organize: () => request<Organize>('/api/organize'),
+  createProject: (name: string) => post<Project>('/api/projects', { name }),
+  renameProject: (pid: string, name: string) => request<Project>(`/api/projects/${pid}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  deleteProject: (pid: string) => request(`/api/projects/${pid}`, { method: 'DELETE' }),
+  setRecordProject: (id: string, projectId: string | null) => request(`/api/history/${id}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) }),
+  setRecordPinned: (id: string, pinned: boolean) => request(`/api/history/${id}/pin`, { method: 'PUT', body: JSON.stringify({ pinned }) }),
+  decisions: () => request<Decision[]>('/api/decisions'),
+  saveDecision: (id: string, patch: { status?: DecisionStatus; memo?: string }) =>
+    request<{ status?: DecisionStatus; memo?: string; updatedAt: string }>(`/api/decisions/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   shareStatus: (id: string) => request<ShareStatus>(`/api/shares/${id}`),
   // 링크를 열 때(link)는 지금까지의 내용을 함께 올린다. 나만(private)으로 바꾸면 공유 서버의 내용이 지워진다.
   setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot) =>
     request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot }) }),
+  // 링크를 받은 사람이 남긴 의견
+  shareComments: (id: string) => request<ShareComment[]>(`/api/shares/${id}/comments`),
+  deleteShareComment: (id: string, commentId: string) => request<ShareComment[]>(`/api/shares/${id}/comments/${commentId}`, { method: 'DELETE' }),
   stopDebate: (id: string) => post(`/api/debates/${id}/stop`, {}),
   resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
   resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
@@ -426,6 +519,8 @@ export const api = {
   choose: (id: string, text: string, editors: Seat[]) => post(`/api/reviews/${id}/choose`, { text, editors }),
   discardCandidates: (id: string) => post(`/api/reviews/${id}/discard`, {}),
   retryReviewer: (id: string, key: string, seat?: Seat) => post(`/api/reviews/${id}/retry`, { key, seat }),
+  checkVersion: (id: string, n: number) => post(`/api/reviews/${id}/check`, { n }),
+  stopCheck: (id: string) => post(`/api/reviews/${id}/check/stop`, {}),
   usage: () => request<Usage[]>('/api/usage'),
   integrations: () => request<IntegrationStatus>('/api/integrations'),
   saveIntegrations: (body: unknown) => request<IntegrationStatus>('/api/integrations', { method: 'PUT', body: JSON.stringify(body) }),
@@ -568,21 +663,32 @@ export function readFileBase64(file: File): Promise<string> {
 // 보던 중에 앱(서버)이 꺼지면, 다시 켜질 때까지 기다렸다가 화면을 새로 불러온다.
 export function subscribe<E>(path: string, onEvent: (e: E) => void, onMissing: () => void) {
   const source = new EventSource(path);
-  let received = false;
+  // 연결이 한 번이라도 열렸으면 세션은 있는 것 (이벤트가 아직 없어도). 열리지도 못했으면(404 등) 없는 세션
+  let opened = false;
   let retry: ReturnType<typeof setInterval> | undefined;
+  source.onopen = () => {
+    opened = true;
+  };
   source.onmessage = (msg) => {
-    received = true;
+    opened = true;
     onEvent(JSON.parse(msg.data) as E);
   };
   source.onerror = () => {
     source.close();
-    if (!received) {
+    if (!opened) {
       onMissing();
       return;
     }
+    if (retry) return;
     retry = setInterval(() => {
       fetch(path.replace(/\/stream$/, ''))
-        .then((res) => res.ok && window.location.reload())
+        .then((res) => {
+          if (res.ok) window.location.reload();
+          else if (res.status === 404) {
+            clearInterval(retry);
+            onMissing();
+          }
+        })
         .catch(() => {});
     }, 3000);
   };

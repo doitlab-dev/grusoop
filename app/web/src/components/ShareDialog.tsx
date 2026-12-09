@@ -10,7 +10,8 @@ import { Divider } from '@astryxdesign/core/Divider';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { LinkIcon, LockClosedIcon } from '@heroicons/react/24/outline';
 import { api } from '../api';
-import type { ShareAccess, ShareKind, ShareStatus } from '../share-types';
+import type { ShareAccess, ShareComment, ShareKind, ShareStatus } from '../share-types';
+import { CommentList } from './ShareComments';
 
 export interface ShareSource {
   localId: string;
@@ -27,6 +28,8 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [comments, setComments] = useState<ShareComment[] | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
   const snapshot = { kind: source.kind, title: source.title, meta: source.meta, data: source.data };
 
   // 열 때마다 공유 상태를 읽고, 링크가 열려 있으면 지금까지의 내용으로 바꿔 올린다
@@ -36,10 +39,25 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
     setStatus(null);
     setError(null);
     setCopied(false);
+    setComments(null);
+    setCommentError(null);
     api
       .shareStatus(source.localId)
-      .then((s) => (s.access === 'link' ? api.setShare(source.localId, 'link', snapshot) : s))
-      .then((s) => !gone && setStatus(s))
+      .then((s) => {
+        if (gone) return;
+        setStatus(s);
+        if (s.access !== 'link') return;
+        // 링크를 받은 사람이 남긴 의견 (못 불러와도 공유 설정은 그대로 쓸 수 있다)
+        api
+          .shareComments(source.localId)
+          .then((list) => !gone && setComments(list))
+          .catch((e) => !gone && setCommentError(errorText(e)));
+        // 내용 올리기가 실패해도 링크는 그대로 열려 있으니, 상태는 그대로 두고 오류만 알린다
+        return api
+          .setShare(source.localId, 'link', snapshot)
+          .then((next) => !gone && setStatus(next))
+          .catch((e) => !gone && setError(`링크는 열려 있지만 최신 내용으로 바꾸지 못했습니다. ${errorText(e)}`));
+      })
       .catch((e) => {
         if (gone) return;
         setError(errorText(e));
@@ -56,11 +74,24 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
     setError(null);
     setCopied(false);
     try {
-      setStatus(await api.setShare(source.localId, access, access === 'link' ? snapshot : undefined));
+      const next = await api.setShare(source.localId, access, access === 'link' ? snapshot : undefined);
+      setStatus(next);
+      // 링크를 닫으면 남긴 의견도 공유 서버에서 지워진다
+      if (next.access !== 'link') setComments(null);
+      else api.shareComments(source.localId).then(setComments).catch(() => setComments([]));
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function removeComment(c: ShareComment) {
+    setCommentError(null);
+    try {
+      setComments(await api.deleteShareComment(source.localId, c.id));
+    } catch (e) {
+      setCommentError(errorText(e));
     }
   }
 
@@ -91,6 +122,19 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
             </Text>
           )}
           {error && <Banner status="error" title="공유 설정을 바꾸지 못했습니다" description={error} />}
+          {open && (comments?.length || commentError) ? (
+            <VStack gap={2}>
+              <Divider label={`받은 의견 ${comments?.length ?? 0}개`} />
+              {commentError && <Banner status="error" title="의견을 불러오지 못했습니다" description={commentError} />}
+              <div className="share-comments-scroll">
+                <CommentList comments={comments ?? []} onDelete={removeComment} />
+              </div>
+            </VStack>
+          ) : open && comments ? (
+            <Text type="supporting" color="secondary">
+              아직 받은 의견이 없습니다. 링크를 받은 사람은 로그인 없이 의견을 남길 수 있습니다.
+            </Text>
+          ) : null}
           <Divider />
           <HStack gap={2} align="center">
             <Text type="supporting" color="secondary">

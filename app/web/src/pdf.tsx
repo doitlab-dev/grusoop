@@ -41,16 +41,28 @@ ${body}
 </body></html>`;
 }
 
+// 파일 이름에 쓸 수 없는 문자(경로 구분자, Windows 금지 문자, 제어 문자)를 바꾼다
+// eslint-disable-next-line no-control-regex
+const safeName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim().slice(0, 120) || 'Grusoop';
+
 export async function downloadPdf(title: string, markdown: string, fileName: string) {
   const html = pdfHtml(title, markdown);
   if (desktop?.savePdf) {
-    await desktop.savePdf(html, fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
+    const name = safeName(fileName.replace(/\.pdf$/i, ''));
+    await desktop.savePdf(html, `${name}.pdf`);
     return;
   }
   const w = window.open('', '_blank');
   if (!w) throw new Error('새 창이 막혀 있습니다. 팝업을 허용한 뒤 다시 시도하세요.');
   w.document.write(html);
   w.document.close();
-  w.onload = () => w.print();
-  setTimeout(() => w.print(), 600);
+  // onload가 오지 않는 브라우저도 있어 잠시 뒤에도 부르되, 인쇄 창은 한 번만 연다
+  let printed = false;
+  const print = () => {
+    if (printed) return;
+    printed = true;
+    w.print();
+  };
+  w.onload = print;
+  setTimeout(print, 600);
 }

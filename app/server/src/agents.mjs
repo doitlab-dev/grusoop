@@ -256,9 +256,11 @@ function specRunner(id, spec) {
       }
       if (!slot) args.push(...extra);
       return {
-        bin: binCache.get(id) ?? spec.bin,
+        // fixedBin: 찾은 이름이 화면용(TUI) 프로그램일 수 있어 대화 전용 실행은 늘 spec.bin으로 한다 (dsh-tui ↔ dst)
+        bin: spec.fixedBin ? spec.bin : (binCache.get(id) ?? spec.bin),
         args,
         promptArg: args.includes(PROMPT),
+        winStdin: spec.winStdin,
         parse: outputParser(spec.output),
         env: spec.env,
         // 실행 전에 임시 폴더에 둘 설정 파일 (도구를 끄는 설정 등)
@@ -412,6 +414,22 @@ function winArg(a) {
   return a === '' || /[\s"&|<>^()%!]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a;
 }
 
+// 모델 이름·세션 id처럼 CLI 인자로 넘기는 값. 줄바꿈·제어 문자와 셸이 해석하는 문자(Windows는 셸을 거친다)를 막는다.
+// 모델 이름에 흔한 / . : @ - _ [ ] ( ) 공백은 허용한다.
+export function checkArg(value, label = '값') {
+  if (value == null || value === '') return value;
+  const s = String(value);
+  if (s.length > 200 || /[\x00-\x1f\x7f"%!`$&|<>^;]/.test(s)) throw new Error(`${label}에 쓸 수 없는 문자가 있습니다.`);
+  return s;
+}
+
+// 세션 id는 글자·숫자·- _ . : 만
+function checkSession(value) {
+  if (value == null || value === '') return value;
+  if (!/^[\w.:-]{1,200}$/.test(String(value))) throw new Error('세션 id 형식이 올바르지 않습니다.');
+  return String(value);
+}
+
 // 프로그램을 끝낸다. Windows는 셸(cmd.exe)을 거쳐 실행하므로 셸만 끝내면 그 아래의 AI CLI가 남는다. 프로세스 트리째 끝낸다.
 function killTree(child) {
   if (isWin && child.pid) {
@@ -432,6 +450,11 @@ export function stopAllAgents() {
 // onStdout·onStderr: 출력이 오는 대로 받는다 (실시간 출력). signal: 중지하면 프로그램을 끝낸다.
 function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStderr, signal } = {}) {
   return new Promise((resolve) => {
+    // 이미 중지된 요청이면 CLI를 띄우지 않는다 (abort 이벤트는 다시 오지 않는다)
+    if (signal?.aborted) {
+      resolve({ code: -1, stdout: '', stderr: '중지했습니다.' });
+      return;
+    }
     let child;
     try {
       child = spawn(isWin && /\s/.test(bin) && !bin.startsWith('"') ? `"${bin}"` : bin, isWin ? args.map(winArg) : args, { cwd, shell: isWin, windowsHide: true, env: childEnv(env) });
@@ -462,7 +485,14 @@ function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStde
       resolve(r);
     };
     child.on('error', (err) => done({ code: -1, stdout, stderr: stderr + String(err) }));
-    child.on('close', (code) => done({ code, stdout, stderr }));
+    child.on('close', (code) => {
+      // 줄바꿈 없이 끝난 마지막 줄도 읽는다
+      onStdout?.flush?.();
+      onStderr?.flush?.();
+      done({ code, stdout, stderr });
+    });
+    // CLI가 질문을 다 받기 전에 끝나면(인증 오류 등) stdin 쓰기가 EPIPE로 실패한다. 앱이 죽지 않게 삼킨다.
+    child.stdin.on('error', () => {});
     if (input !== undefined) child.stdin.end(input);
     else child.stdin.end();
   });
@@ -579,6 +609,9 @@ export function canWrite(agentId) {
 // 나머지 AI는 실행 파일만 연다(그 CLI의 기본 권한 설정을 따른다).
 // resume: 이어 갈 세션 id · newSession: 새 세션에 쓸 id(Claude만) · continueLast: 이 폴더의 마지막 세션 이어 가기
 export async function terminalCommand(agentId, { model, resume, newSession, continueLast } = {}) {
+  model = checkArg(model, '모델 이름');
+  resume = checkSession(resume);
+  newSession = checkSession(newSession);
   if (agentId === 'claude') {
     const session = resume ? ['--resume', resume] : continueLast ? ['--continue'] : newSession ? ['--session-id', newSession] : [];
     return ['claude', ...session, '--permission-mode', 'acceptEdits', ...(model ? ['--model', model] : [])];
@@ -601,6 +634,8 @@ export function runWorkspaceAgent(agentId, model, prompt, { workdir, resume, ima
 async function invoke(agentId, model, prompt, { images = [], onEvent, signal, workdir, resume }) {
   const runner = RUNNERS[agentId];
   if (!runner) throw new Error(`${agentId}는 아직 연결을 지원하지 않습니다.`);
+  model = checkArg(model, '모델 이름');
+  resume = checkSession(resume);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'ai-council-'));
   const started = Date.now();
   try {
@@ -618,9 +653,13 @@ async function invoke(agentId, model, prompt, { images = [], onEvent, signal, wo
     let session = null;
     let args = cmd.args;
     let input = cmd.input ? cmd.input(prompt) : prompt;
-    if (cmd.promptArg) {
+    if (cmd.promptArg && isWin && cmd.winStdin) {
+      // Windows에서 파일 읽기 도구가 꺼진 CLI는 request.md를 읽지 못하므로, 질문 인자를 빼고 stdin으로 보낸다
+      args = args.filter((a) => a !== PROMPT);
+    } else if (cmd.promptArg) {
       // 질문을 인자로 받는 CLI. Windows 명령줄은 줄바꿈을 담지 못해서, 질문을 파일로 두고 읽게 한다.
-      let arg = prompt;
+      // '-'로 시작하는 질문은 옵션으로 읽히지 않게 앞에 공백을 둔다.
+      let arg = prompt.startsWith('-') ? ` ${prompt}` : prompt;
       if (isWin) {
         await writeFile(path.join(tmp, 'request.md'), prompt);
         arg = '지금 폴더의 request.md 파일에 요청 전체가 있습니다. 그 파일을 읽고 요청대로만 답하세요. 파일을 고치거나 명령을 실행하지 마세요.';
@@ -701,11 +740,16 @@ function liveOutput(cmd, onEvent, onSession) {
   };
   const byLine = (fn) => {
     let rest = '';
-    return (chunk) => {
+    const feed = (chunk) => {
       const lines = (rest + chunk).split('\n');
       rest = lines.pop();
       for (const l of lines) fn(l);
     };
+    feed.flush = () => {
+      if (rest) fn(rest);
+      rest = '';
+    };
+    return feed;
   };
   const onStderr = byLine((l) => {
     const text = plain(l).trim();
@@ -844,6 +888,7 @@ export function startLogin(agentId) {
   const entry = LOGIN[agentId];
   if (!entry) return { ok: false, error: '이 AI는 아직 앱에서 로그인을 지원하지 않습니다. 해당 앱에서 직접 로그인해 주세요.' };
   const child = spawn(entry[0], entry[1], { shell: isWin, detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
   child.unref();
   recordTest(agentId, null);
   return { ok: true };

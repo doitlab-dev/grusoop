@@ -235,20 +235,33 @@ export function AgentRow({ agent }: { agent: Agent }) {
   async function test() {
     setBusy(true);
     setMessage(null);
-    const r = await api.testAgent(agent.id, '');
-    setMessage(r.ok ? { ok: true, text: '정상적으로 응답했습니다.' } : { ok: false, text: r.error ?? '응답이 없습니다.' });
-    setBusy(false);
-    refreshAgents();
+    try {
+      const r = await api.testAgent(agent.id, '');
+      setMessage(r.ok ? { ok: true, text: '정상적으로 응답했습니다.' } : { ok: false, text: r.error ?? '응답이 없습니다.' });
+      refreshAgents().catch(() => {});
+    } catch (e) {
+      setMessage({ ok: false, text: (e instanceof Error ? e.message : String(e)) });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function login() {
-    const r = await api.login(agent.id);
-    setMessage(r.ok ? { ok: true, text: '브라우저에서 로그인을 마친 뒤 "다시 찾기"를 누르세요.' } : { ok: false, text: r.error ?? '' });
+    try {
+      const r = await api.login(agent.id);
+      setMessage(r.ok ? { ok: true, text: '브라우저에서 로그인을 마친 뒤 "다시 찾기"를 누르세요.' } : { ok: false, text: r.error ?? '' });
+    } catch (e) {
+      setMessage({ ok: false, text: (e instanceof Error ? e.message : String(e)) });
+    }
   }
 
   async function allow(on: boolean) {
-    await api.allowAgent(agent.id, on);
-    await refreshAgents();
+    try {
+      await api.allowAgent(agent.id, on);
+      await refreshAgents();
+    } catch (e) {
+      setMessage({ ok: false, text: (e instanceof Error ? e.message : String(e)) });
+    }
   }
 
   const unsafe = agent.readonly === 'none';
@@ -379,17 +392,22 @@ export function InstallRow({ agent }: { agent: Agent }) {
 
   async function install() {
     setState('installing');
-    const r = await api.install(agent.id);
-    if (r.manual) {
-      if (r.homepage) window.open(r.homepage, '_blank', 'noopener');
-      setState('idle');
-      return;
-    }
-    if (r.ok) {
-      await refreshAgents();
-      setState('idle');
-    } else {
-      setError(r.error ?? '설치하지 못했습니다.');
+    try {
+      const r = await api.install(agent.id);
+      if (r.manual) {
+        if (r.homepage) window.open(r.homepage, '_blank', 'noopener');
+        setState('idle');
+        return;
+      }
+      if (r.ok) {
+        await refreshAgents();
+        setState('idle');
+      } else {
+        setError(r.error ?? '설치하지 못했습니다.');
+        setState('error');
+      }
+    } catch (e) {
+      setError((e instanceof Error ? e.message : String(e)));
       setState('error');
     }
   }

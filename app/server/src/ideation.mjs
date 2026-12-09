@@ -86,11 +86,14 @@ export async function startIdeation({ topic, seats = [] }) {
   });
   ideations.set(s.id, s);
   burst(s);
-  summarizeTitle(s.seats[0], s.topic).then((t) => {
-    if (!t || s.title) return;
-    renameIdeation(s.id, t);
-    persist(s);
-  });
+  summarizeTitle(s.seats[0], s.topic)
+    .then((t) => {
+      // 그 사이 지운 아이데이션이면 다시 저장하지 않는다 (지운 기록이 되살아나지 않게)
+      if (!t || s.title || ideations.get(s.id) !== s) return;
+      renameIdeation(s.id, t);
+      return persist(s);
+    })
+    .catch(() => {});
   return s;
 }
 
@@ -185,7 +188,14 @@ function flushUser(s) {
 // 사용자 차례로 멈춘다. 기록 파일에 남기고 나면 실시간 저장 파일은 지운다 (다시 말하면 또 만든다).
 async function pause(s) {
   setState(s, { status: 'waiting', typing: null, stopRequested: false });
-  await persist(s);
+  // 지운 아이데이션은 다시 저장하지 않는다
+  if (ideations.get(s.id) !== s) return;
+  // 저장에 실패하면 실시간 파일을 남겨 다음에 켤 때 되살린다
+  try {
+    await persist(s);
+  } catch {
+    return;
+  }
   dropLive(s.id);
 }
 
@@ -283,6 +293,12 @@ export async function wrapIdeation(s) {
   } catch (err) {
     setState(s, { typing: null });
     addMessage(s, { from: 'error', seat: seat.key, text: err.message, limited: Boolean(err.limited) });
+  }
+  // 정리하는 동안 사용자가 한 말이 있으면 묻히지 않게 이어서 이야기한다
+  if (s.pendingUser.length && ideations.get(s.id) === s) {
+    flushUser(s);
+    burst(s);
+    return;
   }
   await pause(s);
 }

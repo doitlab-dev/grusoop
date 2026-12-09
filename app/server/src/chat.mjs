@@ -5,7 +5,8 @@
 // CLI 출력은 실시간으로 화면에 보내고(live), 답이 끝나면 실행 명령·생각·단계를 답에 붙여 저장한다(run).
 // 대화가 오갈 때마다 기록 파일에 바로 저장한다. 그래서 토론과 달리 '끝남' 상태가 없다.
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -16,7 +17,7 @@ import { summarizeTitle } from './titles.mjs';
 import { chatTerminal, killChatTerminals, startTerminal } from './terminal.mjs';
 import { randomUUID } from 'node:crypto';
 import { broadcast, createSession, emit, revive } from './hub.mjs';
-import { dropLive, getHistory, getSettings, loadImages, loadLive, saveHistory, saveImages, seatAgents, sourceFile } from './store.mjs';
+import { deleteHistory, dropLive, getHistory, getSettings, loadImages, loadLive, saveHistory, saveImages, seatAgents, sourceFile } from './store.mjs';
 
 const chats = new Map();
 
@@ -47,6 +48,8 @@ export async function loadChat(id) {
     handoff: rec.data.handoff ?? null,
     status: 'idle',
   };
+  // 원본 지키기는 CLI가 일하는 동안에만 쓴다. 저장된 기록에 남은 표시는 지난 실행의 것이라 지운다 (사용자가 그 뒤에 고친 원본을 되돌리지 않게)
+  if (session.handoff) delete session.handoff.guard;
   session.events = session.messages.map((message) => ({ type: 'message', message, at: message.at }));
   chats.set(id, session);
   return session;
@@ -165,7 +168,14 @@ export async function openAppTerminal(session, seat = session.seat, { cols, rows
     argv.push(process.platform === 'win32' ? prompt.replace(/\r?\n+/g, ' / ').replace(/["&|<>^%]/g, ' ') : prompt);
   }
   if (h?.copy) await guardOriginal(session);
-  const term = startTerminal({ chatId: session.id, dir: await realpath(session.workspace), argv, cols, rows });
+  const onExit = async () => {
+    // 같은 채팅에 새 터미널이 열렸거나 채팅을 지웠으면 그쪽에 맡긴다
+    if (!chats.has(session.id) || chatTerminal(session.id) || !session.handoff?.guard) return;
+    await checkOriginal(session).catch(() => {});
+    delete session.handoff.guard;
+    await save(session).catch(() => {});
+  };
+  const term = startTerminal({ chatId: session.id, dir: await realpath(session.workspace), argv, cols, rows, onExit });
   if (kickoff) {
     h.started = true;
     term.command = `${argv.slice(0, -1).join(' ')} "${h.kind === 'debate' ? '(토론 결과 맥락)' : '(리뷰 반영 지시)'}"`;
@@ -201,13 +211,21 @@ export async function send(session, { text, images = [], seat }) {
   if (!text?.trim()) throw new Error('보낼 말을 입력하세요.');
   // 같은 CLI 세션을 터미널과 채팅이 동시에 쓰면 대화가 엉킨다
   if (chatTerminal(session.id)) throw new Error('이 채팅의 터미널에서 CLI가 실행 중입니다. 터미널에서 CLI를 끝낸 뒤(또는 "터미널 끝내기") 채팅으로 보내세요.');
+  // 이미지를 저장하는 사이에 같은 채팅으로 또 보내면 답이 둘 돌므로, 기다리기 전에 먼저 '답 기다리는 중'으로 잡는다
+  const before = session.status;
+  session.status = 'running';
+  let saved;
+  try {
+    const count = session.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
+    saved = await saveImages(session.id, images, count);
+  } catch (err) {
+    session.status = before;
+    throw err;
+  }
   if (seat?.agentId) session.seat = seat;
   if (session.handoff?.kind === 'debate') session.handoff.started = true;
-  const count = session.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
-  const saved = await saveImages(session.id, images, count);
   const message = { role: 'user', text: text.trim(), images: saved, at: new Date().toISOString() };
   session.messages.push(message);
-  session.status = 'running';
   emit(session, { type: 'message', message });
   await save(session);
   reply(session);
@@ -234,10 +252,10 @@ async function reply(session) {
     else if (e.type === 'step' && live.steps.length < MAX_STEPS) live.steps.push({ kind: e.kind, text: e.text.slice(0, 2000) });
     broadcast(session, { type: 'live-event', event: e });
   };
-  const opts = { images: await loadImages(session.id, last.images), onEvent, signal: session.abort.signal };
   let message;
   if (writing) await guardOriginal(session).catch(() => {});
   try {
+    const opts = { images: await loadImages(session.id, last.images), onEvent, signal: session.abort.signal };
     const text = writing ? await write(session, seat, opts) : await runAgent(seat.agentId, seat.model, chatPrompt(session), opts);
     message = { role: 'assistant', text, seat, ...(writing ? { wrote: true } : {}) };
   } catch (err) {
@@ -248,6 +266,8 @@ async function reply(session) {
     live.steps.push({ kind: 'info', text: 'CLI가 원본 문서를 바꿔서, 리뷰 때 받아 둔 원본으로 되돌렸습니다.' });
     message.restored = true;
   }
+  // 답이 끝났으니 원본 지키기를 끝낸다. 그 뒤에 사용자가 직접 고친 원본은 되돌리지 않는다.
+  if (writing && session.handoff) delete session.handoff.guard;
   const { command, thought, steps } = live;
   Object.assign(message, { run: { command, thought, steps, ms: Date.now() - started }, at: new Date().toISOString() });
   session.live = null;
@@ -268,14 +288,25 @@ async function write(session, seat, opts) {
   await mkdir(path.join(session.workspace, WORK_TMP), { recursive: true });
   const workdir = await realpath(session.workspace);
   let unpacked = null;
+  let keepEdit = false;
   try {
     unpacked = await unpackCopy(session, workdir);
     const text = await writeIn(session, seat, opts, workdir);
-    if (unpacked && (await repackCopy(unpacked))) opts.onEvent({ type: 'step', kind: 'info', text: `고친 내용을 ${session.handoff.copy.name}에 다시 묶었습니다.` });
+    if (unpacked) {
+      try {
+        if (await repackCopy(unpacked)) opts.onEvent({ type: 'step', kind: 'info', text: `고친 내용을 ${session.handoff.copy.name}에 다시 묶었습니다.` });
+        session.handoff.pendingRepack = false;
+      } catch (err) {
+        // 파일이 Word 등에 열려 있어 바꾸지 못했으면, 고친 내용을 지우지 않고 다음 메시지 때 다시 묶는다
+        keepEdit = true;
+        session.handoff.pendingRepack = true;
+        throw new Error(`${session.handoff.copy.name}에 고친 내용을 저장하지 못했습니다(${err.code ?? err.message}). 파일을 열어 둔 프로그램을 닫고 다시 보내 주세요. 고친 내용은 남아 있습니다.`);
+      }
+    }
     return text;
   } finally {
     await rm(path.join(workdir, WORK_TMP), { recursive: true, force: true });
-    if (unpacked) await rm(path.join(workdir, EDIT_DIR), { recursive: true, force: true });
+    if (unpacked && !keepEdit) await rm(path.join(workdir, EDIT_DIR), { recursive: true, force: true });
   }
 }
 
@@ -288,6 +319,15 @@ async function unpackCopy(session, workdir) {
   const zip = await JSZip.loadAsync(await readFile(file)).catch(() => null);
   if (!zip) throw new Error(`${h.copy.name}을(를) 열지 못했습니다. 파일이 손상되었거나 암호가 걸려 있는지 확인하세요.`);
   const dir = path.join(workdir, EDIT_DIR, h.copy.name);
+  // 앞서 다시 묶지 못한 고친 내용이 남아 있으면 그대로 이어서 쓴다 (원래 파일과 비교할 값만 다시 계산)
+  if (h.pendingRepack && existsSync(dir)) {
+    const entries = [];
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir || !path.resolve(dir, entry.name).startsWith(dir + path.sep)) continue;
+      entries.push({ name: entry.name, sha: sha(await entry.async('nodebuffer')) });
+    }
+    return { file, dir, entries, zip };
+  }
   await rm(path.join(workdir, EDIT_DIR), { recursive: true, force: true });
   const entries = [];
   for (const entry of Object.values(zip.files)) {
@@ -308,7 +348,7 @@ async function repackCopy({ file, dir, entries, zip }) {
   let changed = false;
   const known = new Set(entries.map((e) => e.name));
   for (const e of entries) {
-    const buf = await readFile(path.resolve(dir, e.name)).catch(() => null);
+    const buf = await readRegular(path.resolve(dir, e.name));
     const data = buf ?? (await zip.files[e.name].async('nodebuffer')); // 지운 파일은 원래 것을 둔다
     if (buf && sha(buf) !== e.sha) changed = true;
     out.file(e.name, data, { compression: e.name === 'mimetype' ? 'STORE' : 'DEFLATE' });
@@ -319,7 +359,8 @@ async function repackCopy({ file, dir, entries, zip }) {
     for (const x of await readdir(d, { withFileTypes: true }).catch(() => [])) {
       const full = path.join(d, x.name);
       if (x.isDirectory()) await walk(full);
-      else {
+      else if (x.isFile()) {
+        // 링크(심볼릭 링크)는 폴더 밖 파일을 가리킬 수 있어 묶지 않는다
         const name = path.relative(dir, full).split(path.sep).join('/');
         if (!known.has(name)) added.push(name);
       }
@@ -332,9 +373,28 @@ async function repackCopy({ file, dir, entries, zip }) {
   }
   if (!changed) return false;
   const buf = await out.generateAsync({ type: 'nodebuffer' });
-  await writeFile(`${file}.grusoop-tmp`, buf);
-  await rename(`${file}.grusoop-tmp`, file);
-  return true;
+  const tmp = `${file}.grusoop-tmp`;
+  await writeFile(tmp, buf);
+  // Windows에서 파일을 연 프로그램이 잠깐 잡고 있으면 바꾸지 못하므로 몇 번 다시 해 본다
+  for (let i = 0; ; i++) {
+    try {
+      await rename(tmp, file);
+      return true;
+    } catch (err) {
+      if (i >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+        await rm(tmp, { force: true });
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+}
+
+// 일반 파일일 때만 읽는다 (CLI가 링크로 바꿔 놓은 파일은 읽지 않고 원래 내용을 쓴다)
+async function readRegular(file) {
+  const st = await lstat(file).catch(() => null);
+  if (!st?.isFile()) return null;
+  return readFile(file).catch(() => null);
 }
 
 async function writeIn(session, seat, opts, workdir) {
@@ -459,7 +519,8 @@ export async function chatFile(session, rel) {
   if (!session.workspace || typeof rel !== 'string') throw new Error('파일을 찾을 수 없습니다.');
   const root = await realpath(session.workspace);
   const full = await realpath(path.resolve(root, rel)).catch(() => null);
-  if (!full || !full.startsWith(root + path.sep)) throw new Error('작업 폴더 밖의 파일은 열 수 없습니다.');
+  const inside = full && path.relative(root, full);
+  if (!inside || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) throw new Error('작업 폴더 밖의 파일은 열 수 없습니다.');
   if (!TEXT_EXT.has(path.extname(full).toLowerCase())) throw new Error('미리 볼 수 없는 파일 형식입니다. 폴더 열기로 확인하세요.');
   const st = await stat(full);
   if (st.size > MAX_TEXT_BYTES) throw new Error('파일이 너무 커서 미리 볼 수 없습니다.');
@@ -483,7 +544,7 @@ export async function openChatFolder(session) {
   await mkdir(session.workspace, { recursive: true });
   const [bin, args] =
     process.platform === 'darwin' ? ['open', [session.workspace]] : process.platform === 'win32' ? ['explorer', [session.workspace]] : ['xdg-open', [session.workspace]];
-  spawn(bin, args, { detached: true, stdio: 'ignore' }).unref();
+  spawn(bin, args, { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
 /* 문서 리뷰에서 넘어온 작업 (리뷰 → CLI)
@@ -557,8 +618,16 @@ export async function startHandoff(review, { itemIds = [], extra = '', seat, mod
   const session = await startChat({ seat, mode: mode === 'terminal' ? 'terminal' : 'chat', workspace: dir, handoff, title: `${review.docName} 리뷰 반영` });
   // 리뷰 기록을 지워도 이 채팅에서 복사본을 만들 수 있게 원본을 채팅 쪽에도 둔다
   const ext = path.extname(review.source.file);
-  await mkdir(path.dirname(sourceFile(session.id, `source${ext}`)), { recursive: true });
-  await copyFile(sourceFile(review.id, review.source.file), sourceFile(session.id, `source${ext}`));
+  try {
+    await mkdir(path.dirname(sourceFile(session.id, `source${ext}`)), { recursive: true });
+    await copyFile(sourceFile(review.id, review.source.file), sourceFile(session.id, `source${ext}`));
+  } catch (err) {
+    // 원본이 없는 반쪽 채팅이 기록에 남지 않게 지운다
+    killChatTerminals(session.id);
+    chats.delete(session.id);
+    await deleteHistory(session.id).catch(() => {});
+    throw new Error(`리뷰 원본을 채팅으로 옮기지 못했습니다: ${err.message}`);
+  }
   handoff.source = `source${ext}`;
   await save(session);
   return session;
@@ -574,10 +643,21 @@ export async function setHandoffFolder(session, folder) {
 }
 
 // 원본을 작업 폴더에 복사한다. 이름은 '원본_reviewed.확장자', 이미 있으면 _reviewed_02, _03 …
-export async function makeHandoffCopy(session) {
+const copying = new Map();
+
+export function makeHandoffCopy(session) {
   const h = session.handoff;
-  if (!h) throw new Error('리뷰에서 넘어온 채팅이 아닙니다.');
-  if (h.copy) return h.copy;
+  if (!h) return Promise.reject(new Error('리뷰에서 넘어온 채팅이 아닙니다.'));
+  if (h.copy) return Promise.resolve(h.copy);
+  // 복사하는 중에 또 누르면 같은 작업을 기다린다
+  if (copying.has(session.id)) return copying.get(session.id);
+  const job = copyOnce(session).finally(() => copying.delete(session.id));
+  copying.set(session.id, job);
+  return job;
+}
+
+async function copyOnce(session) {
+  const h = session.handoff;
   const workdir = await realpath(session.workspace).catch(() => null);
   if (!workdir) throw new Error('작업 폴더를 찾을 수 없습니다. 작업 폴더를 다시 고르세요.');
   const ext = path.extname(h.docName);
@@ -657,6 +737,8 @@ export function handoffPrompt(session, { compact = false, unpacked = false } = {
 export async function guardOriginal(session) {
   const h = session.handoff;
   if (h?.kind === 'debate' || !h?.copy || !h.sourcePath) return;
+  // 받아 두기에 실패하면 예전 표시로 사용자의 새 원본을 되돌리지 않게 먼저 지운다
+  delete h.guard;
   const buf = await readFile(h.sourcePath).catch(() => null);
   if (!buf) return;
   await writeFile(sourceFile(session.id, 'source.guard'), buf);

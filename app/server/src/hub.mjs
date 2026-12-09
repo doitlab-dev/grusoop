@@ -10,9 +10,32 @@ export function emit(session, event) {
   const e = { ...event, at: new Date().toISOString() };
   session.events.push(e);
   for (const send of session.listeners) send(e);
-  saveLive(session);
+  // 끝난(기록에 저장된) 세션은 실시간 저장 파일을 다시 만들지 않는다. 이름 바꾸기 같은 이벤트로 지운 파일이 되살아나지 않게.
+  if (!QUIET.has(session.status)) saveLive(session);
   const note = NOTICES[e.type]?.(session, e);
   if (note) notify({ id: session.id, kind: session.kind, title: session.title ?? session.topic ?? session.docName, ...note });
+}
+
+// 기록 파일에 이미 다 남아 있어 실시간 저장이 필요 없는 상태 (토론·리뷰 끝남, 아이데이션 사용자 차례, 채팅 답 기다리지 않음)
+const QUIET = new Set(['done', 'waiting', 'idle']);
+
+// SSE로 하나 보낸다. 이미 끊긴 연결이면 보내지 않고 gone()을 불러 목록에서 빼게 한다.
+export function sseSender(res, gone) {
+  const send = (e) => {
+    if (res.writableEnded || res.destroyed) return gone(send);
+    try {
+      res.write(`data: ${JSON.stringify(e)}\n\n`);
+    } catch {
+      gone(send);
+    }
+  };
+  return send;
+}
+
+// SSE 응답을 연다. 첫 줄로 주석을 보내 화면이 연결됐음(세션이 있음)을 바로 알게 한다.
+export function openSse(res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.write(': ok\n\n');
 }
 
 // 저장하지 않고 지금 보고 있는 화면에만 보낸다 (실시간 출력 글자처럼 잦고 사라져도 되는 것)
@@ -51,8 +74,8 @@ function notify(note) {
 
 // 열려 있는 화면마다 알림 통로를 하나씩 연다
 export function streamNotices(req, res) {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  openSse(res);
+  const send = sseSender(res, (fn) => noticeListeners.delete(fn));
   noticeListeners.add(send);
   req.on('close', () => noticeListeners.delete(send));
 }
@@ -63,12 +86,8 @@ export function revive(session) {
 }
 
 export function stream(session, req, res) {
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-  });
-  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  openSse(res);
+  const send = sseSender(res, (fn) => session.listeners.delete(fn));
   session.events.forEach(send);
   // 실시간 출력 중에 화면을 열었으면 지금까지 나온 출력을 한 번에 보낸다
   if (session.live) send({ type: 'live', live: session.live });

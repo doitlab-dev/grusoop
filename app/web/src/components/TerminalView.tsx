@@ -101,7 +101,11 @@ export function TerminalView({
             activityRef.current?.();
           } else setState({ kind: 'exited', code: e.code, idle: e.idle });
         };
-        source.onerror = () => source?.close();
+        source.onerror = () => {
+          source?.close();
+          // 이미 끝난 터미널이면 그대로 두고, 실행 중에 끊겼으면 끊겼다고 보여 준다 ('새로 열기'로 다시 붙는다)
+          if (alive) setState((st) => (st.kind === 'running' ? { kind: 'error', message: '터미널 연결이 끊겼습니다. 새로 열어 주세요.' } : st));
+        };
         xterm.focus();
       } catch (err) {
         if (alive) setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });

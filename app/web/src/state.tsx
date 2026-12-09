@@ -68,8 +68,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     api.settings().then(setSettings).catch(() => setSettings({ onboarded: true, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30 }));
-    refreshAgents();
-    api.personas().then(setPersonaState);
+    // 서버가 처음에 답하지 못해도 '불러오는 중'에 멈추지 않게 빈 목록으로 둔다
+    refreshAgents().catch(() => setDetected((d) => d ?? []));
+    api.personas().then(setPersonaState).catch(() => {});
     api.roles().then(setRoleState).catch(() => {});
     refreshHistory();
     // 토론·리뷰를 시작하면 방 화면으로 옮겨 가므로, 화면이 바뀔 때도 목록을 다시 읽는다

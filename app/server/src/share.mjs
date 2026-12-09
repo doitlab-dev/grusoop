@@ -1,7 +1,7 @@
 // 링크 공유: 기록을 공유 서버(Cloudflare Pages, app/share)에 올리고, 링크를 열고 닫는다.
 // 링크마다 수정 키가 있고, 그 키는 이 PC의 ~/.ai-council/shares.json에만 저장된다.
 // 받는 사람은 로그인 없이 링크로 결과만 본다.
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT } from './store.mjs';
 
@@ -17,9 +17,34 @@ async function readAll() {
   }
 }
 
+// 중간에 꺼져도 파일이 깨지지 않게 임시 파일에 쓰고 바꿔 넣는다
 async function writeAll(all) {
   await mkdir(ROOT, { recursive: true });
-  await writeFile(FILE, JSON.stringify(all, null, 2), { mode: 0o600 });
+  const tmp = `${FILE}.tmp`;
+  await writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
+  await rename(tmp, FILE);
+}
+
+// shares.json 읽고-고치고-쓰기는 한 번에 하나씩 (동시에 하면 서로 덮어써 수정 키를 잃는다)
+let fileQueue = Promise.resolve();
+function updateFile(fn) {
+  const run = fileQueue.then(async () => {
+    const all = await readAll();
+    fn(all);
+    await writeAll(all);
+  });
+  fileQueue = run.catch(() => {});
+  return run;
+}
+
+// 같은 기록의 공유 변경도 한 번에 하나씩 (두 번 눌러 링크가 두 개 생기면 먼저 만든 링크는 닫을 수 없게 된다)
+const idQueues = new Map();
+function oneAtATime(id, fn) {
+  const run = (idQueues.get(id) ?? Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  idQueues.set(id, tail);
+  tail.then(() => idQueues.get(id) === tail && idQueues.delete(id));
+  return run;
 }
 
 async function call(method, pathname, { key, body } = {}) {
@@ -57,7 +82,11 @@ export async function shareStatus(id) {
 }
 
 // access: 'link'면 snapshot을 올리고 링크를 연다(처음이면 만든다). 'private'면 공유 서버의 내용을 지워 링크를 닫는다.
-export async function setShare(id, access, snapshot) {
+export function setShare(id, access, snapshot) {
+  return oneAtATime(id, () => applyShare(id, access, snapshot));
+}
+
+async function applyShare(id, access, snapshot) {
   const all = await readAll();
   let entry = all[id];
   if (access === 'link') {
@@ -77,18 +106,38 @@ export async function setShare(id, access, snapshot) {
     throw new Error('공유 범위는 나만 또는 링크가 있는 모든 사용자 중에 고르세요.');
   }
   // 요청하는 동안 다른 기록의 공유가 바뀌었을 수 있으니 다시 읽어 합친다
-  const latest = await readAll();
-  latest[id] = entry;
-  await writeAll(latest);
+  await updateFile((latest) => {
+    latest[id] = entry;
+  });
   return statusOf(entry);
 }
 
+// 링크를 받은 사람이 남긴 의견. 링크가 닫혀 있으면 의견도 없다(닫을 때 공유 서버에서 같이 지운다).
+export async function shareComments(id) {
+  const entry = (await readAll())[id];
+  if (entry?.access !== 'link' || !entry.token) return [];
+  const { comments } = await call('GET', `/api/shares/${entry.token}/comments`);
+  return Array.isArray(comments) ? comments : [];
+}
+
+// 공유한 사람(이 PC)만 의견을 지울 수 있다
+export async function deleteShareComment(id, commentId) {
+  const entry = (await readAll())[id];
+  if (!entry?.token) throw new Error('공유한 기록이 아닙니다.');
+  if (!/^[\w-]{1,40}$/.test(String(commentId))) throw new Error('의견 id가 올바르지 않습니다.');
+  await call('DELETE', `/api/shares/${entry.token}/comments/${commentId}`, { key: entry.key });
+  return shareComments(id);
+}
+
 // 기록을 지우면 링크도 닫고 주소를 버린다. 공유 서버에 닿지 못해도 기록 삭제는 막지 않는다.
-export async function forgetShare(id) {
-  const all = await readAll();
-  const entry = all[id];
-  if (!entry) return;
-  await call('DELETE', `/api/shares/${entry.token}?forget=1`, { key: entry.key }).catch(() => {});
-  delete all[id];
-  await writeAll(all);
+export function forgetShare(id) {
+  return oneAtATime(id, async () => {
+    const entry = (await readAll())[id];
+    if (!entry) return;
+    await call('DELETE', `/api/shares/${entry.token}?forget=1`, { key: entry.key }).catch(() => {});
+    // 요청하는 동안 바뀐 다른 기록의 공유 키를 잃지 않게 다시 읽어 이 기록만 뺀다
+    await updateFile((latest) => {
+      delete latest[id];
+    });
+  });
 }

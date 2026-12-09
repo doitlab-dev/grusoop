@@ -45,8 +45,13 @@ export async function extractText(name, buffer) {
       for (const [i, f] of sheets.entries()) {
         const xml = await zip.file(f).async('string');
         const rows = [...xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map((row) =>
-          [...row[1].matchAll(/<c([^>]*)>(?:[\s\S]*?<v>([^<]*)<\/v>)?(?:[\s\S]*?<t[^>]*>([^<]*)<\/t>)?[\s\S]*?<\/c>/g)]
-            .map(([, attrs, v, t]) => (/t="s"/.test(attrs) ? strings[Number(v)] ?? '' : t ?? v ?? ''))
+          // 빈 칸은 <c r="A1"/>처럼 닫는 태그가 없다. 그대로 두면 다음 칸까지 삼킨다.
+          [...row[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)]
+            .map(([, attrs, inner = '']) => {
+              const v = inner.match(/<v>([^<]*)<\/v>/)?.[1];
+              const t = inner.match(/<t[^>]*>([^<]*)<\/t>/)?.[1];
+              return /t="s"/.test(attrs) ? strings[Number(v)] ?? '' : t ?? v ?? '';
+            })
             .join(' | '),
         );
         out.push(`## 시트 ${i + 1}\n${rows.join('\n')}`);
@@ -87,6 +92,8 @@ export async function markdownToDocx(markdown) {
         i++;
       }
       i--;
+      // 구분선만 있는 표는 건너뛴다 (줄이 없으면 폭이 -Infinity가 된다)
+      if (!rows.length) continue;
       const width = Math.max(...rows.map((r) => r.length));
       // 폭은 고정 단위(DXA)로 준다. 비율로 주면 일부 프로그램에서 표가 세로로 찌그러진다. 본문 폭은 약 9000 DXA.
       const col = Math.floor(9000 / width);

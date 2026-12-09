@@ -8,17 +8,19 @@ import { Divider } from '@astryxdesign/core/Divider';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
-import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Seat } from '../api';
+import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Preset, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentModelPicker, SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { AttachBar, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
+import { PresetBar, presetSeats } from '../components/PresetBar';
+import { TopicRefiner } from '../components/TopicRefiner';
 
 const ROUNDS = [2, 3, 4, 5];
 
 export function DebateSetup() {
-  const { agents, personas, go } = useApp();
+  const { agents, personas, roles, go } = useApp();
   const usable = usableAgents(agents);
   const [topic, setTopic] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -30,6 +32,27 @@ export function DebateSetup() {
   const [linked, setLinked] = useState<{ name: string; text: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [fromIdeas, setFromIdeas] = useState(false);
+  const [presetNote, setPresetNote] = useState<string | null>(null);
+
+  // 프리셋을 고르면 참가자·라운드·발언 순서·사회자를 한 번에 바꾼다 (지금 쓸 수 없는 AI는 뺀다)
+  function applyPreset(p: Preset) {
+    const { seats: next, skipped } = presetSeats(p, usable, personas, roles);
+    if (next.length) setSeats(next);
+    if (p.rounds && ROUNDS.includes(p.rounds)) setRounds(p.rounds);
+    if (p.order) setOrder(p.order);
+    const mod = p.moderator && usable.find((a) => a.id === p.moderator?.agentId);
+    if (mod && p.moderator) setModerator({ agentId: mod.id, model: p.moderator.model ?? '', label: mod.name, persona: null });
+    setPresetNote(
+      !next.length ? `'${p.name}'의 AI가 지금 연결되어 있지 않습니다.` : skipped ? `연결되지 않은 AI ${skipped}명은 빼고 채웠습니다.` : null,
+    );
+  }
+
+  const currentPreset = () => ({
+    seats: seats.filter((s) => s.agentId).map((s) => ({ agentId: s.agentId, model: s.model, personaId: s.persona?.id ?? null, roleId: s.role?.id ?? null })),
+    rounds,
+    order,
+    moderator: moderator?.agentId ? { agentId: moderator.agentId, model: moderator.model } : null,
+  });
 
   // 아이데이션에서 고른 아이디어로 시작: 주제와 참고자료를 채워 둔다
   useEffect(() => {
@@ -112,7 +135,10 @@ export function DebateSetup() {
         )}
 
         {fromIdeas && <Banner status="info" title="아이데이션에서 고른 아이디어입니다" description="주제와 참고자료(고른 아이디어)를 채워 두었습니다. 필요하면 고친 뒤 토론을 시작하세요." />}
-        <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
+        <VStack gap={2}>
+          <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
+          <TopicRefiner kind="debate" value={topic} seat={moderator?.agentId ? moderator : seats.find((s) => s.agentId)} onApply={setTopic} />
+        </VStack>
 
         <AttachBar label="참고자료" docs={files} onDocs={setFiles} images={images} onImages={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
 
@@ -129,6 +155,9 @@ export function DebateSetup() {
 
 
         <Divider />
+
+        <PresetBar onApply={applyPreset} current={currentPreset} canSave={seatsReady(seats)} hint="고르면 참가자, 라운드, 발언 순서, 사회자가 한 번에 바뀝니다" />
+        {presetNote && <Banner status="warning" title={presetNote} />}
 
         <SeatList seats={seats} onChange={setSeats} noun="참가자" min={2} />
 

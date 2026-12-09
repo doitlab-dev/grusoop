@@ -146,7 +146,7 @@ export function ReviewRoom({ id }: { id: string }) {
         clearTimeout(timer);
         timer = setTimeout(load, 150);
       },
-      () => {},
+      () => alive && setMissing(true),
     );
     return () => {
       alive = false;
@@ -262,7 +262,8 @@ export function ReviewRoom({ id }: { id: string }) {
   const method = cliBlocked ? 'text' : (how ?? 'cli');
   const handSeat = cliSeat ?? (writers[0] ? { agentId: writers[0].id, model: '', label: writers[0].name } : null);
   const handMode: AgentView = cliMode ?? (handSeat ? viewFor(settings, handSeat.agentId) : 'chat');
-  const originDir = info.sourcePath ? info.sourcePath.replace(/[\\/][^\\/]*$/, '') : null;
+  // 원본이 있던 폴더. 드라이브·디스크 맨 위에 있던 파일이면 'C:' → 'C:\\', '' → '/'
+  const originDir = info.sourcePath ? info.sourcePath.replace(/[\\/][^\\/]*$/, '').replace(/^([A-Za-z]:)?$/, (_, d?: string) => (d ? `${d}\\` : '/')) : null;
   const handFolder = cliFolder ?? originDir;
   const doHandoff = () =>
     act(async () => {
@@ -434,13 +435,41 @@ export function ReviewRoom({ id }: { id: string }) {
                     variant="primary"
                     width="100%"
                     isLoading={status === 'revising'}
-                    isDisabled={status !== 'done' || (!comments.length && !note.trim()) || !editors.length}
+                    isDisabled={status !== 'done' || info.checking !== null || (!comments.length && !note.trim()) || !seatsReady(editors)}
                     clickAction={doRefine}
                   />
                   {reviseError && <Banner status="error" title="고치지 못했습니다" description={reviseError} />}
                 </VStack>
               </Card>
-              <AppliedList items={items} reviewers={info.reviewers} ids={shown.source === 'items' ? shown.itemIds : []} comments={shown.comments} />
+              <AppliedList
+                items={items}
+                reviewers={info.reviewers}
+                ids={shown.source === 'items' ? shown.itemIds : []}
+                comments={shown.comments}
+                check={shown.source === 'items' ? shown.check : undefined}
+                footer={
+                  shown.source === 'items' && shown.itemIds.length > 0 && (
+                    <VStack gap={2}>
+                      <Text type="supporting" color="secondary">
+                        {shown.check ? '고른 의견이 이 수정본에 반영됐는지 리뷰어가 다시 봤습니다.' : '의견을 낸 리뷰어가 이 수정본에 실제로 반영됐는지 다시 봅니다.'}
+                      </Text>
+                      {info.checking === shown.n ? (
+                        <Button label="반영 확인 멈추기" variant="secondary" width="100%" clickAction={() => act(() => api.stopCheck(id))} />
+                      ) : (
+                        <Button
+                          label={shown.check ? '다시 반영 확인' : '반영 확인'}
+                          variant="secondary"
+                          width="100%"
+                          isDisabled={status !== 'done' || info.checking !== null}
+                          clickAction={() => act(() => api.checkVersion(id, shown.n))}
+                        />
+                      )}
+                      {info.checking === shown.n && <Text type="supporting" color="secondary">리뷰어가 확인하고 있습니다…</Text>}
+                      {info.checkError?.n === shown.n && <Banner status="error" title="반영을 확인하지 못했습니다" description={info.checkError.message} />}
+                    </VStack>
+                  )
+                }
+              />
             </VStack>
           </HStack>
         ) : (

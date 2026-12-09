@@ -111,6 +111,8 @@ export function Chat({ id }: { id?: string }) {
 
   useEffect(() => {
     if (!id) return;
+    // 스트림은 연결할 때 지난 메시지를 처음부터 다시 보내므로, 다시 연결할 때는 비우고 받는다 (중복 방지)
+    setMessages([]);
     api
       .chat(id)
       .then((info) => {

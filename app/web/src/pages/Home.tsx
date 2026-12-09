@@ -10,6 +10,57 @@ import { ChatBubbleLeftRightIcon, ChatBubbleOvalLeftEllipsisIcon, DocumentTextIc
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
 import { useApp } from '../state';
+import type { HistoryEntry } from '../api';
+
+const KIND_LABEL = { debate: '토론', review: '리뷰', chat: '작업실', ideation: '함께 발굴하기' } as const;
+const RESUME_DAYS = 7; // 정리 전 아이데이션은 최근 일주일 것만
+
+// 하던 일 상태: 멈춘 것, 사용자 차례인 것, AI가 하고 있는 것
+function resumeState(h: HistoryEntry) {
+  if (h.interrupted) return { label: '중단됨', variant: 'warning' as const, action: '이어서 하기' };
+  if (h.waiting) return { label: h.kind === 'review' ? '의견을 고를 차례' : '이야기 중', variant: 'accent' as const, action: '이어서 하기' };
+  return { label: '진행 중', variant: 'success' as const, action: '열기' };
+}
+
+// 홈 '이어 하기': 진행 중·중단됨·사용자 차례인 작업을 최근 것부터 3개까지
+function ResumeCards() {
+  const { history, go } = useApp();
+  const since = Date.now() - RESUME_DAYS * 86400000;
+  const list = (history ?? [])
+    .filter((h) => h.running || h.interrupted || (h.waiting && (h.kind !== 'ideation' || Date.parse(h.createdAt) > since)))
+    .slice(0, 3);
+  if (!list.length) return null;
+  return (
+    <VStack gap={3}>
+      <Text color="secondary">이어 하기</Text>
+      <Grid columns={{ minWidth: 260 }} gap={3}>
+        {list.map((h) => {
+          const st = resumeState(h);
+          return (
+            <Card key={h.id} padding={3}>
+              <HStack gap={3} align="center">
+                <VStack gap={0.5} width="100%" style={{ minWidth: 0 }}>
+                  <Text weight="semibold" maxLines={1} hasTruncateTooltip>
+                    {h.title}
+                  </Text>
+                  <HStack gap={2} align="center">
+                    <StatusDot variant={st.variant} label={st.label} isPulsing={st.variant === 'success'} />
+                    <Text type="supporting" color="secondary" maxLines={1}>
+                      {KIND_LABEL[h.kind]} · {st.label}
+                    </Text>
+                  </HStack>
+                </VStack>
+                <div style={{ flexShrink: 0 }}>
+                  <Button label={st.action} variant="secondary" size="sm" onClick={() => go(`${h.kind}/${h.id}`)} />
+                </div>
+              </HStack>
+            </Card>
+          );
+        })}
+      </Grid>
+    </VStack>
+  );
+}
 
 export function Home() {
   const { agents, go } = useApp();
@@ -27,6 +78,8 @@ export function Home() {
             아이디어를 발굴하고, 여러 AI와 토론하고, 문서를 검토받고, 작업실에서 바로 고치세요.
           </Text>
         </VStack>
+
+        <ResumeCards />
 
         <Grid columns={{ minWidth: 320 }} gap={4}>
           <Card padding={4} className="home-card">

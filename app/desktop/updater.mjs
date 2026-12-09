@@ -18,14 +18,16 @@ export function setupUpdater({ getWindow, server }) {
 
   const send = (patch) => {
     state = { ...state, ...patch };
-    getWindow()?.webContents.send('grusoop:update', state);
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('grusoop:update', state);
   };
   const work = () => server()?.activeWork?.() ?? [];
 
   ipcMain.handle('grusoop:update-state', () => ({ ...state, work: work() }));
-  ipcMain.handle('grusoop:update-check', () => check(true));
-  ipcMain.handle('grusoop:update-download', () => download());
-  ipcMain.handle('grusoop:update-install', (_e, when) => (when === 'idle' ? installWhenIdle() : installNow()));
+  // 업데이트가 꺼진 곳(Store·Windows·개발 중)에서는 autoUpdater를 건드리지 않고 상태만 돌려준다
+  ipcMain.handle('grusoop:update-check', () => (enabled ? check(true) : state));
+  ipcMain.handle('grusoop:update-download', () => (enabled ? download() : state));
+  ipcMain.handle('grusoop:update-install', (_e, when) => (!enabled ? state : when === 'idle' ? installWhenIdle() : installNow()));
   ipcMain.handle('grusoop:update-cancel-wait', () => {
     clearInterval(idleTimer);
     idleTimer = null;
@@ -59,7 +61,8 @@ export function setupUpdater({ getWindow, server }) {
   }
 
   async function download() {
-    if (state.phase !== 'available' && state.phase !== 'error') return state;
+    // 확인에 실패해 받을 버전을 모르는 상태(error)에서는 받지 않는다
+    if (!state.version || (state.phase !== 'available' && state.phase !== 'error')) return state;
     send({ phase: 'downloading', percent: 0, error: null });
     try {
       await autoUpdater.downloadUpdate();
@@ -73,8 +76,11 @@ export function setupUpdater({ getWindow, server }) {
     if (state.phase !== 'ready') return state;
     clearInterval(idleTimer);
     const win = getWindow();
-    const hash = win ? new URL(win.webContents.getURL()).hash.replace(/^#\/?/, '') : '';
-    await server()?.prepareRestart?.({ hash, bounds: win && !win.isMinimized() ? win.getBounds() : null });
+    let hash = '';
+    try {
+      if (win && !win.isDestroyed()) hash = new URL(win.webContents.getURL()).hash.replace(/^#\/?/, '');
+    } catch {}
+    await Promise.resolve(server()?.prepareRestart?.({ hash, bounds: win && !win.isDestroyed() && !win.isMinimized() ? win.getBounds() : null })).catch(() => {});
     // 창을 닫기 전에 서버 정리(shutdown)는 will-quit에서 한다
     setImmediate(() => autoUpdater.quitAndInstall(false, true));
     return state;
@@ -88,7 +94,7 @@ export function setupUpdater({ getWindow, server }) {
     idleTimer = setInterval(() => {
       const left = work();
       if (left.length) return send({ work: left });
-      installNow();
+      installNow().catch((err) => send({ phase: 'error', waiting: false, error: shortError(err) }));
     }, IDLE_POLL_MS);
     return state;
   }

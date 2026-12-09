@@ -2,7 +2,7 @@
 // 화면과 서버 코드는 브라우저로 쓰던 것(app/web, app/server)을 그대로 쓴다.
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,9 +51,10 @@ async function fixPath() {
   const sep = isWin ? ';' : ':';
   const common = isWin
     ? [
-        path.join(process.env.APPDATA ?? '', 'npm'),
+        // 환경 변수가 비어 있으면 상대 경로('npm')가 PATH에 들어가지 않게 뺀다
+        process.env.APPDATA && path.join(process.env.APPDATA, 'npm'),
         path.join(home, '.local', 'bin'),
-        path.join(process.env.LOCALAPPDATA ?? '', 'Programs'),
+        process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
         path.join(home, 'scoop', 'shims'),
         path.join(home, '.bun', 'bin'),
         path.join(home, '.opencode', 'bin'),
@@ -115,6 +116,21 @@ function createWindow(restore = null) {
   win.loadURL(restore?.hash ? `${baseUrl}#/${restore.hash}` : baseUrl);
 }
 
+// 토론 주제 같은 글이 파일 이름이 되므로 경로 구분자·Windows 금지 문자를 바꾼다
+function pdfName(name) {
+  const base = String(name ?? '')
+    .replace(/\.pdf$/i, '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/[. ]+$/, '')
+    .trim()
+    .slice(0, 120);
+  return `${base || 'Grusoop'}.pdf`;
+}
+
+// 서버 쪽에서 놓친 오류 하나로 앱 전체가 오류 창을 띄우지 않게, 기록만 남긴다
+process.on('uncaughtException', (err) => console.error('[grusoop] 처리되지 않은 오류:', err));
+process.on('unhandledRejection', (err) => console.error('[grusoop] 처리되지 않은 Promise 오류:', err));
+
 if (!app.requestSingleInstanceLock()) {
   // 이미 켜져 있으면 새로 띄우지 않고 켜진 창을 앞으로 가져온다
   app.quit();
@@ -124,17 +140,22 @@ if (!app.requestSingleInstanceLock()) {
   // 창이 뒤에 있는 동안 온 알림 수를 Dock(Mac) 아이콘에 띄운다
   ipcMain.on('grusoop:badge', (_e, count) => app.setBadgeCount(count));
   // 결과를 PDF로 저장: 화면이 만든 HTML을 숨은 창에 띄워 PDF로 찍고, 저장 위치를 묻는다
+  // 긴 기록은 data: 주소 길이 제한을 넘으므로 HTML을 임시 파일로 써서 연다
   ipcMain.handle('grusoop:save-pdf', async (_e, html, fileName) => {
-    const r = await dialog.showSaveDialog(win, { title: 'PDF로 저장', defaultPath: path.join(app.getPath('documents'), fileName), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    const r = await dialog.showSaveDialog(win, { title: 'PDF로 저장', defaultPath: path.join(app.getPath('documents'), pdfName(fileName)), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return null;
     const page = new BrowserWindow({ show: false, webPreferences: { javascript: false, offscreen: true } });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'grusoop-pdf-'));
     try {
-      await page.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const file = path.join(dir, 'page.html');
+      await writeFile(file, String(html ?? ''), 'utf8');
+      await page.loadFile(file);
       const pdf = await page.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
       await writeFile(r.filePath, pdf);
       return r.filePath;
     } finally {
       page.destroy();
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   });
   // CLI 채팅의 작업 폴더 고르기 (고르지 않으면 null)

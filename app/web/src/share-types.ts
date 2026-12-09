@@ -18,6 +18,15 @@ export interface SharedRecord extends ShareSnapshot {
   updatedAt: string;
 }
 
+// 링크를 받은 사람이 남긴 의견 (about: 어디에 대한 의견인지, 없으면 전체)
+export interface ShareComment {
+  id: string;
+  name: string;
+  text: string;
+  about: string | null;
+  at: string;
+}
+
 // 앱이 로컬 서버에서 받는 공유 상태
 export interface ShareStatus {
   access: ShareAccess;

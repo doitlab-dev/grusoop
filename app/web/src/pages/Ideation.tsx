@@ -12,9 +12,10 @@ import { Spinner } from '@astryxdesign/core/Spinner';
 import { Markdown } from '@astryxdesign/core/Markdown';
 import { ArrowUpIcon, StopIcon } from '@heroicons/react/24/outline';
 import { CheckCircleIcon } from '@heroicons/react/24/solid';
-import { api, DEBATE_DRAFT_KEY, seatTag, subscribe, type Agent, type Idea, type IdeationInfo, type IdeationMessage, type Seat } from '../api';
+import { api, DEBATE_DRAFT_KEY, seatTag, subscribe, type Agent, type Idea, type IdeationInfo, type IdeationMessage, type Preset, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
+import { PresetBar } from '../components/PresetBar';
 import { useApp, usableAgents } from '../state';
 
 const MAX_SEATS = 3;
@@ -75,6 +76,14 @@ export function IdeationSetup() {
     savePicks(next);
   }
 
+  // 프리셋을 고르면 그 조합의 AI를 고른다 (같은 AI는 한 번, 최대 3명, 지금 쓸 수 없는 AI는 뺀다)
+  function applyPreset(p: Preset) {
+    const ids = [...new Set(p.seats.map((x) => x.agentId))].filter((id) => usable.some((a) => a.id === id)).slice(0, MAX_SEATS);
+    if (!ids.length) return;
+    setPicks(ids);
+    savePicks(ids);
+  }
+
   async function start() {
     if (!text.trim() || !picks.length || sending) return;
     setError(null);
@@ -133,6 +142,9 @@ export function IdeationSetup() {
                       );
                     })}
                   </div>
+                  <div className="idea-presets">
+                    <PresetBar onApply={applyPreset} hint="고르면 그 조합의 AI들로 바뀝니다 (최대 3명)" />
+                  </div>
                   <p className="ws-hint">{picks.length === 1 ? '한 AI만 고르면 그 AI가 두 사람 몫으로 이야기해요.' : `최대 ${MAX_SEATS}명까지 고를 수 있어요.`}</p>
                   <div className="ws-suggest">
                     {SUGGESTIONS.map((sg) => (
@@ -161,11 +173,12 @@ export function IdeationRoom({ id }: { id: string }) {
   useEffect(() => {
     let alive = true;
     let queued = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // 바뀌었다는 신호가 오면 다시 읽는다. 신호가 몰려 오면 한 번만 읽는다.
     const load = () => {
       if (queued) return;
       queued = true;
-      setTimeout(() => {
+      timer = setTimeout(() => {
         queued = false;
         api
           .ideation(id)
@@ -191,6 +204,7 @@ export function IdeationRoom({ id }: { id: string }) {
     );
     return () => {
       alive = false;
+      clearTimeout(timer);
       off();
     };
   }, [id, refreshHistory]);

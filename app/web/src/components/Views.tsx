@@ -12,7 +12,7 @@ import { Switch } from '@astryxdesign/core/Switch';
 import { Token } from '@astryxdesign/core/Token';
 import { Button } from '@astryxdesign/core/Button';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
-import type { DebateSummary, ReviewItem, Seat, TranscriptEntry } from '../api';
+import type { DebateSummary, ReviewItem, Seat, TranscriptEntry, VersionCheck } from '../api';
 import { seatTag } from '../api';
 import { AgentIcon } from './AgentIcon';
 
@@ -394,14 +394,36 @@ export function ReviewItemsBySeverity({ items, reviewers, selection }: { items: 
   );
 }
 
-export function AppliedList({ items, reviewers, ids, comments = [] }: { items: ReviewItem[]; reviewers: Seat[]; ids: string[]; comments?: { quote: string; note: string }[] }) {
+const CHECK_LABEL = { resolved: ['해결', 'green'], partial: ['일부 반영', 'orange'], unresolved: ['미해결', 'red'] } as const;
+
+// check: 반영 확인 결과(있으면 의견마다 판정 배지), footer: 반영 확인 버튼 등
+export function AppliedList({
+  items,
+  reviewers,
+  ids,
+  comments = [],
+  check,
+  footer,
+}: {
+  items: ReviewItem[];
+  reviewers: Seat[];
+  ids: string[];
+  comments?: { quote: string; note: string }[];
+  check?: VersionCheck;
+  footer?: ReactNode;
+}) {
   const applied = items.filter((it) => ids.includes(it.id));
+  const judged = check ? applied.filter((it) => check.results[it.id]) : [];
+  const resolved = judged.filter((it) => check?.results[it.id]?.state === 'resolved').length;
   return (
     <Card padding={4}>
       <VStack gap={3}>
-        <Text as="h3" weight="bold">
-          반영 내역
-        </Text>
+        <HStack gap={2} align="center" wrap="wrap">
+          <Text as="h3" weight="bold">
+            반영 내역
+          </Text>
+          {check && <Token label={`${check.total}개 중 ${resolved}개 해결`} size="sm" color={resolved === check.total ? 'green' : 'orange'} />}
+        </HStack>
         {comments.map((c, i) => (
           <VStack key={`c${i}`} gap={0.5}>
             <Text type="supporting" weight="semibold" maxLines={1}>
@@ -412,16 +434,33 @@ export function AppliedList({ items, reviewers, ids, comments = [] }: { items: R
             </Text>
           </VStack>
         ))}
-        {applied.map((it) => (
-          <VStack key={it.id} gap={0.5}>
-            <Text type="supporting" weight="semibold">
-              {it.location || '전체'} · {it.severity}
-            </Text>
-            <Text type="supporting" color="secondary" maxLines={2}>
-              {reviewers.find((r) => r.key === it.reviewer)?.label} — {it.text}
-            </Text>
-          </VStack>
+        {applied.map((it) => {
+          const judge = check?.results[it.id];
+          return (
+            <VStack key={it.id} gap={0.5}>
+              <HStack gap={2} align="center" wrap="wrap">
+                <Text type="supporting" weight="semibold">
+                  {it.location || '전체'} · {it.severity}
+                </Text>
+                {judge && <Token label={CHECK_LABEL[judge.state][0]} size="sm" color={CHECK_LABEL[judge.state][1]} />}
+              </HStack>
+              <Text type="supporting" color="secondary" maxLines={2}>
+                {reviewers.find((r) => r.key === it.reviewer)?.label} — {it.text}
+              </Text>
+              {judge?.reason && (
+                <Text type="supporting" maxLines={3}>
+                  {judge.reason}
+                </Text>
+              )}
+            </VStack>
+          );
+        })}
+        {check?.errors.map((e, i) => (
+          <Text key={`e${i}`} type="supporting" color="secondary">
+            {e.message}
+          </Text>
         ))}
+        {footer}
       </VStack>
     </Card>
   );

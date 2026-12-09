@@ -1,7 +1,8 @@
 // 어느 화면에서나 쓰는 것: 빠른 이동(⌘K), 화면 오른쪽 아래 알림, 파일 끌어다 놓기
 import { useEffect, useMemo, useState } from 'react';
 import { CommandPalette } from '@astryxdesign/core/CommandPalette';
-import { createStaticSource } from '@astryxdesign/core/Typeahead';
+import { createStaticSource, type SearchableItem, type SearchSource } from '@astryxdesign/core/Typeahead';
+import { api } from '../api';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import { isMac, offerFiles, QUICK_JUMP_EVENT } from '../drop';
 import { useApp } from '../state';
@@ -12,6 +13,7 @@ const ACTIONS = [
   { id: 'go:debate', label: '함께 생각하기 (새 토론)', path: 'debate' },
   { id: 'go:review', label: '함께 검토하기 (새 문서 리뷰)', path: 'review' },
   { id: 'go:chat', label: '작업실 (새 CLI 채팅)', path: 'chat' },
+  { id: 'go:decisions', label: '의사결정 로그', path: 'decisions' },
   { id: 'go:', label: '홈', path: '' },
   { id: 'go:settings/agents', label: '설정 · AI 에이전트', path: 'settings/agents' },
   { id: 'go:settings/usage', label: '설정 · 사용량', path: 'settings/usage' },
@@ -46,21 +48,49 @@ export function QuickJump() {
     };
   }, []);
 
-  const source = useMemo(
-    () =>
-      createStaticSource(
-        [
-          ...ACTIONS.map((a) => ({ id: a.id, label: a.label, auxiliaryData: { group: '바로 가기', path: a.path } })),
-          ...history.map((h) => ({
-            id: `h:${h.id}`,
-            label: `${h.title}${h.running ? ' · 진행 중' : h.interrupted ? ' · 중단됨' : ''}`,
-            auxiliaryData: { group: `${HISTORY_GROUP[h.kind]} 기록`, path: `${h.kind}/${h.id}`, meta: h.meta },
-          })),
-        ],
-        { keywords: (item) => [String((item.auxiliaryData as { meta?: string }).meta ?? '')] },
-      ),
-    [history],
-  );
+  // 제목·메뉴는 바로 찾고, 두 글자부터는 기록 본문(발언·결론·의견·메시지)에서 찾은 것을 뒤에 붙인다
+  const source = useMemo<SearchSource<SearchableItem>>(() => {
+    const local = createStaticSource<SearchableItem>(
+      [
+        ...ACTIONS.map((a) => ({ id: a.id, label: a.label, auxiliaryData: { group: '바로 가기', path: a.path } })),
+        ...history.map((h) => ({
+          id: `h:${h.id}`,
+          label: `${h.title}${h.running ? ' · 진행 중' : h.interrupted ? ' · 중단됨' : ''}`,
+          auxiliaryData: { group: `${HISTORY_GROUP[h.kind]} 기록`, path: `${h.kind}/${h.id}`, meta: h.meta },
+        })),
+      ],
+      { keywords: (item) => [String((item.auxiliaryData as { meta?: string }).meta ?? '')] },
+    );
+    let ctl: AbortController | null = null;
+    return {
+      bootstrap: () => local.bootstrap(),
+      cancel() {
+        ctl?.abort();
+      },
+      async search(query, context) {
+        const first = local.search(query) as SearchableItem[];
+        const q = query.trim();
+        if (q.length < 2) return first;
+        context?.update(first);
+        ctl?.abort();
+        ctl = new AbortController();
+        try {
+          const hits = await api.searchHistory(q, undefined, ctl.signal);
+          const seen = new Set(first.map((i) => i.id));
+          const more = hits
+            .filter((h) => !seen.has(`h:${h.id}`))
+            .map((h) => ({
+              id: `h:${h.id}`,
+              label: `${h.title}${h.snippet ? ` — ${h.where}: ${h.snippet.slice(0, 70)}` : ''}`,
+              auxiliaryData: { group: '본문에서 찾음', path: `${h.kind}/${h.id}` },
+            }));
+          return [...first, ...more];
+        } catch {
+          return first;
+        }
+      },
+    };
+  }, [history]);
 
   return (
     <CommandPalette

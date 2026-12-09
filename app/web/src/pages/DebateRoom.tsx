@@ -267,6 +267,7 @@ export function DebateRoom({ id }: { id: string }) {
   const [sharing, setSharing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null); // 이어서 진행·지금 끝내기 요청이 실패했을 때
   const [use, setUse] = useState<'draft' | 'cli' | 'export'>('draft'); // 토론 결과 활용 방법
 
   useEffect(() => {
@@ -466,9 +467,15 @@ export function DebateRoom({ id }: { id: string }) {
 
   async function resume(finish: boolean) {
     setResuming(true);
-    await api.resumeDebate(id, finish);
+    setActionError(null);
+    try {
+      await api.resumeDebate(id, finish);
+    } catch (e) {
+      setResuming(false);
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
   }
-  const progress = done ? 100 : phase === 'summarizing' ? 95 : Math.round(((transcript.filter((t) => t.speaker !== 'user').length) / (base.participants.length * base.rounds)) * 90);
+  const progress = done ? 100 : phase === 'summarizing' ? 95 : Math.round(((transcript.filter((t) => t.speaker !== 'user').length) / Math.max(1, base.participants.length * base.rounds)) * 90);
 
   return (
     <Shell
@@ -489,7 +496,13 @@ export function DebateRoom({ id }: { id: string }) {
               isLoading={stopping}
               clickAction={async () => {
                 setStopping(true);
-                await api.stopDebate(id);
+                setActionError(null);
+                try {
+                  await api.stopDebate(id);
+                } catch (e) {
+                  setStopping(false);
+                  setActionError(e instanceof Error ? e.message : String(e));
+                }
               }}
             />
           )}
@@ -511,6 +524,7 @@ export function DebateRoom({ id }: { id: string }) {
           <Text as="h1" type="display-3" weight="bold">
             {base.topic}
           </Text>
+          {actionError && <Banner status="error" title="요청을 처리하지 못했습니다" description={actionError} />}
           {interrupted && (
             <Banner
               status="warning"
@@ -715,7 +729,7 @@ export function DebateRoom({ id }: { id: string }) {
               <ProgressBar label="토론 진행률" value={progress} />
               <Text type="supporting" color="secondary">
                 {base.participants.length}명 × {base.order === 'moderated' ? `최대 ${base.rounds}` : base.rounds}라운드 · {base.order === 'moderated' ? '사회자 진행' : base.order === 'parallel' ? '동시에' : '차례대로'} · 사회자{' '}
-                {base.moderator?.label ?? base.participants[0].label}
+                {base.moderator?.label ?? base.participants[0]?.label ?? '-'}
               </Text>
             </VStack>
           </Card>

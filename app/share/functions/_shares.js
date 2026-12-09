@@ -40,7 +40,8 @@ export async function readSnapshot(request) {
   const length = Number(request.headers.get('Content-Length') ?? 0);
   if (length > MAX_BYTES) return null;
   const text = await request.text();
-  if (text.length > MAX_BYTES) return null;
+  // 글자 수가 아니라 실제 바이트로 잰다 (한글은 한 글자가 3바이트)
+  if (new TextEncoder().encode(text).byteLength > MAX_BYTES) return null;
   let body;
   try {
     body = JSON.parse(text);
@@ -49,6 +50,10 @@ export async function readSnapshot(request) {
   }
   const { kind, title, meta, data } = body ?? {};
   if (!KINDS.has(kind) || typeof title !== 'string' || !title.trim() || typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  // 보는 화면이 기대하는 목록이 있는지 (모양이 틀린 기록은 열 때 화면이 깨진다)
+  const lists = kind === 'debate' ? ['participants', 'transcript'] : ['reviewers', 'items'];
+  if (!lists.every((k) => Array.isArray(data[k]))) return null;
+  if (data.revised != null && (typeof data.revised !== 'object' || typeof data.revised.text !== 'string')) return null;
   return { kind, title: title.slice(0, 300), meta: typeof meta === 'string' ? meta.slice(0, 300) : '', data };
 }
 

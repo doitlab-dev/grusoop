@@ -18,8 +18,10 @@ export async function updateIntegrations({ atlassian, notion }) {
   else if (atlassian) {
     const site = siteOrigin(atlassian.site ?? c.atlassian?.site);
     const email = String(atlassian.email ?? c.atlassian?.email ?? '').trim();
-    const token = String(atlassian.token || c.atlassian?.token || '').trim();
-    if (!site || !email || !token) throw new Error('Atlassian 주소, 이메일, API 토큰을 모두 입력하세요.');
+    // 주소가 바뀌면 저장된 토큰을 새 주소로 보내지 않는다 (다시 입력해야 한다)
+    const sameSite = c.atlassian?.site && site === c.atlassian.site;
+    const token = String(atlassian.token || (sameSite ? c.atlassian.token : '') || '').trim();
+    if (!site || !email || !token) throw new Error(c.atlassian?.token && !sameSite && site ? 'Atlassian 주소를 바꿨으면 API 토큰도 다시 입력하세요.' : 'Atlassian 주소, 이메일, API 토큰을 모두 입력하세요.');
     c.atlassian = { site, email, token };
     await atlassianFetch(c.atlassian, '/rest/api/3/myself');
   }
@@ -34,9 +36,11 @@ export async function updateIntegrations({ atlassian, notion }) {
   return integrationStatus();
 }
 
+// 토큰을 보내는 주소라 https만 받는다
 function siteOrigin(value) {
   try {
     const u = new URL(/^https?:\/\//.test(String(value)) ? value : `https://${value}`);
+    if (u.protocol !== 'https:' || u.username || u.password) return '';
     return u.origin;
   } catch {
     return '';
@@ -104,10 +108,17 @@ export async function importFromUrl(raw) {
     throw new Error('링크 형식이 아닙니다.');
   }
   if (/notion\.(so|site)$/.test(url.hostname)) return importNotion(url);
+  // 주소에서 꺼낸 값은 API 경로에 들어가므로 형식을 확인한다 (../ 등으로 다른 API를 부르지 못하게)
   const confluenceId = url.pathname.match(/\/pages\/(\d+)/)?.[1] ?? url.searchParams.get('pageId');
-  if (confluenceId) return importConfluence(confluenceId);
+  if (confluenceId) {
+    if (!/^\d+$/.test(confluenceId)) throw new Error('Confluence 페이지 번호가 올바르지 않습니다.');
+    return importConfluence(confluenceId);
+  }
   const issueKey = url.pathname.match(/\/browse\/([A-Z][A-Z0-9_]+-\d+)/)?.[1] ?? url.searchParams.get('selectedIssue');
-  if (issueKey) return importJira(issueKey);
+  if (issueKey) {
+    if (!/^[A-Z][A-Z0-9_]+-\d+$/i.test(issueKey)) throw new Error('Jira 이슈 키가 올바르지 않습니다.');
+    return importJira(issueKey);
+  }
   throw new Error('Confluence 페이지, Jira 이슈, Notion 페이지 링크만 가져올 수 있습니다.');
 }
 
@@ -241,7 +252,8 @@ function mdBlocks(markdown) {
         i++;
       }
       i--;
-      blocks.push({ type: 'table', rows });
+      // 구분선만 있는 표는 넣지 않는다 (줄이 없으면 표 폭 계산이 깨진다)
+      if (rows.length) blocks.push({ type: 'table', rows });
       continue;
     }
     blocks.push({ type: 'paragraph', text: line });
@@ -281,8 +293,15 @@ function markdownToStorage(markdown) {
 // Confluence: 상위 페이지 링크 아래에 새 페이지로 만든다
 export async function exportConfluence({ parentUrl, title, markdown }) {
   const cfg = await need('atlassian');
-  const parentId = String(parentUrl ?? '').match(/\/pages\/(\d+)/)?.[1] ?? new URL(parentUrl).searchParams.get('pageId');
-  if (!parentId) throw new Error('상위 Confluence 페이지 링크를 넣으세요.');
+  let parentId = String(parentUrl ?? '').match(/\/pages\/(\d+)/)?.[1];
+  if (!parentId) {
+    try {
+      parentId = new URL(String(parentUrl ?? '').trim()).searchParams.get('pageId');
+    } catch {
+      parentId = null;
+    }
+  }
+  if (!parentId || !/^\d+$/.test(parentId)) throw new Error('상위 Confluence 페이지 링크를 넣으세요.');
   const parent = await atlassianFetch(cfg, `/wiki/api/v2/pages/${parentId}`);
   const page = await atlassianFetch(cfg, '/wiki/api/v2/pages', {
     method: 'POST',

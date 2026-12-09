@@ -2,7 +2,7 @@
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
-import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
+import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
 
 const debates = new Map();
 
@@ -158,8 +158,11 @@ export function replaceSeat(session, key, seat) {
 
 // 긴 주제는 사회자 AI가 짧은 기록 제목으로 줄인다 (사용자가 그 사이 이름을 바꿨으면 두지 않는다)
 async function autoTitle(session) {
-  const title = await summarizeTitle(session.moderator ?? session.participants[0], session.topic);
-  if (title && !session.title) renameDebate(session.id, title);
+  const title = await summarizeTitle(session.moderator ?? session.participants[0], session.topic).catch(() => null);
+  // 그 사이 지운 토론이면 두고, 이미 끝나 기록으로 저장된 토론이면 기록 파일 이름도 바꾼다
+  if (!title || session.title || debates.get(session.id) !== session) return;
+  renameDebate(session.id, title);
+  if (session.status === 'done') await renameHistory(session.id, title).catch(() => {});
 }
 
 function launch(session) {
@@ -173,8 +176,21 @@ function launch(session) {
 // participants: 이어서 토론할 참가자 (주면 바꾼다). 기존 참가자는 key를 그대로 두고 AI·모델·관점을 바꿀 수 있고,
 // key가 없으면 새 참가자, 목록에 없는 기존 참가자는 빠진다(앞선 발언은 남는다).
 // context: 이어가며 더한 자료(첨부 문서에서 뽑은 글), images: 더한 이미지
-export async function continueDebate(session, { rounds = 1, direction = '', participants, context = '', images = [] } = {}) {
+const continuing = new Set();
+
+export async function continueDebate(session, options = {}) {
   if (session.status !== 'done') throw new Error('끝난 토론만 이어서 토론할 수 있습니다.');
+  // 이미지를 저장하는 사이에 또 누르면 토론이 두 번 돌므로, 기다리기 전에 먼저 잡아 둔다
+  if (continuing.has(session.id)) throw new Error('이미 이어서 토론을 시작하고 있습니다.');
+  continuing.add(session.id);
+  try {
+    await continueOnce(session, options);
+  } finally {
+    continuing.delete(session.id);
+  }
+}
+
+async function continueOnce(session, { rounds = 1, direction = '', participants, context = '', images = [] }) {
   if (participants) setParticipants(session, participants);
   if (String(context).trim()) session.context = `${session.context ?? ''}\n\n[토론을 이어가며 더한 자료]\n${String(context).slice(0, 40000)}`.trim();
   if (images.length) {

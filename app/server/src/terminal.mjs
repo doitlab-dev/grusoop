@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { childEnv } from './env.mjs';
+import { openSse, sseSender } from './hub.mjs';
 import { getSettings } from './store.mjs';
 
 const require = createRequire(import.meta.url);
@@ -48,12 +49,23 @@ setInterval(async () => {
     const note = IDLE_NOTE(limit.label);
     t.buffer = (t.buffer + note).slice(-MAX_BUFFER);
     for (const send of t.listeners) send({ type: 'data', data: note });
-    t.proc.kill();
+    stopProc(t);
   }
 }, IDLE_CHECK_MS).unref();
 
 // argv를 dir에서 실행한다. 같은 채팅의 터미널이 이미 있으면 끝내고 새로 연다.
-export function startTerminal({ chatId, dir, argv, cols = 100, rows = 30 }) {
+// 끝난 터미널은 화면이 끝난 것을 볼 수 있게 잠시 두었다가 지운다 (쌓인 출력이 메모리에 계속 남지 않게)
+const EXITED_KEEP_MS = 10 * 60_000;
+
+// 이미 끝난 프로세스를 끝내려다 나는 오류는 무시한다
+function stopProc(t) {
+  try {
+    t.proc.kill();
+  } catch {}
+}
+
+// onExit: CLI가 끝났을 때 부를 함수 (채팅이 원본 지키기를 마무리할 때 쓴다)
+export function startTerminal({ chatId, dir, argv, cols = 100, rows = 30, onExit }) {
   for (const t of terms.values()) if (t.chatId === chatId) killTerminal(t.id);
   const id = randomUUID();
   // Windows는 npm으로 설치한 CLI가 .cmd 파일이라 명령 프롬프트를 거쳐 실행한다
@@ -74,6 +86,10 @@ export function startTerminal({ chatId, dir, argv, cols = 100, rows = 30 }) {
   proc.onExit(({ exitCode }) => {
     term.exit = { code: exitCode, idle: term.idleClosed };
     for (const send of term.listeners) send({ type: 'exit', code: exitCode, idle: term.idleClosed });
+    setTimeout(() => terms.get(id) === term && terms.delete(id), EXITED_KEEP_MS).unref();
+    Promise.resolve()
+      .then(() => onExit?.())
+      .catch(() => {});
   });
   terms.set(id, term);
   return term;
@@ -94,8 +110,8 @@ export function getTerminal(id) {
 }
 
 export function streamTerminal(t, req, res) {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  openSse(res);
+  const send = sseSender(res, (fn) => t.listeners.delete(fn));
   if (t.buffer) send({ type: 'data', data: t.buffer });
   if (t.exit) send({ type: 'exit', code: t.exit.code, idle: t.exit.idle });
   t.listeners.add(send);
@@ -105,17 +121,22 @@ export function streamTerminal(t, req, res) {
 export function writeTerminal(t, data) {
   if (t.exit || typeof data !== 'string') return;
   t.lastActive = Date.now();
-  t.proc.write(data);
+  try {
+    t.proc.write(data);
+  } catch {}
 }
 
 export function resizeTerminal(t, cols, rows) {
-  if (!t.exit) t.proc.resize(clamp(cols, 20, 400), clamp(rows, 5, 200));
+  if (t.exit) return;
+  try {
+    t.proc.resize(clamp(cols, 20, 400), clamp(rows, 5, 200));
+  } catch {}
 }
 
 export function killTerminal(id) {
   const t = terms.get(id);
   if (!t) return;
-  if (!t.exit) t.proc.kill();
+  if (!t.exit) stopProc(t);
   terms.delete(id);
 }
 

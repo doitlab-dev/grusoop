@@ -10,13 +10,21 @@ import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
 import { busyIdeations, continueIdeation, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, sayIdeation, startIdeation, stopIdeation, wrapIdeation } from './ideation.mjs';
 import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
-import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview } from './review.mjs';
-import { forgetShare, setShare, shareStatus } from './share.mjs';
-import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker, getPersonas, getSettings, getTemplates, imagePath, listHistory, renameHistory, savePersonas, saveSettings, saveTemplates, getRoles, saveRoles } from './store.mjs';
+import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck } from './review.mjs';
+import { deleteShareComment, forgetShare, setShare, shareComments, shareStatus } from './share.mjs';
+import { createProject, deleteProject, forgetOrganize, getOrganize, listDecisions, renameProject, saveDecision, searchHistory, setRecordPinned, setRecordProject } from './organize.mjs';
+import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker, getPersonas, getSettings, getTemplates, imagePath, listHistory, renameHistory, savePersonas, saveSettings, saveTemplates, getRoles, saveRoles, getPresets, savePresets } from './store.mjs';
+import { cleanPresets, refineTopic } from './presets.mjs';
 
 const app = express();
 
 // 이 PC의 다른 웹사이트가 로컬 서버를 부르지 못하게, 다른 출처에서 온 요청은 막는다 (앱 화면과 개발용 Vite만 허용)
+// 주소(Host)도 이 PC 이름만 받는다. 다른 사이트가 자기 주소를 127.0.0.1로 바꿔 부르는 공격(DNS rebinding)을 막는다.
+app.use((req, res, next) => {
+  const host = req.headers.host;
+  if (host && !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) return res.status(403).json({ error: '허용되지 않은 요청입니다.' });
+  next();
+});
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return res.status(403).json({ error: '허용되지 않은 요청입니다.' });
@@ -102,6 +110,17 @@ app.put('/api/templates', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// AI 조합 프리셋
+app.get('/api/presets', wrap(async (_req, res) => res.json(await getPresets())));
+app.put('/api/presets', wrap(async (req, res) => {
+  const list = cleanPresets(req.body);
+  await savePresets(list);
+  res.json(list);
+}));
+
+// 주제 다듬기: 시작 전에 AI가 짧은 질문 1~2개와 더 또렷한 주제를 제안한다
+app.post('/api/refine-topic', wrap(async (req, res) => res.json(await refineTopic(req.body ?? {}))));
+
 // 파일
 app.post('/api/files/parse', wrap(async (req, res) => {
   const text = await extractText(req.body.name, Buffer.from(req.body.base64, 'base64'));
@@ -161,7 +180,8 @@ app.post('/api/ideations/:id/wrap', wrap(async (req, res) => {
   const s = await ideationOr404(req, res);
   if (!s) return;
   if (s.status === 'running') throw new Error('AI들이 이야기하는 중입니다. 멈춘 뒤에 정리해 주세요.');
-  wrapIdeation(s);
+  // 정리는 오래 걸리니 기다리지 않는다. 결과와 오류는 대화방 메시지로 간다.
+  wrapIdeation(s).catch(() => {});
   res.json({ ok: true });
 }));
 
@@ -183,12 +203,22 @@ app.post('/api/debates/:id/continue', wrap(async (req, res) => {
   await continueDebate(s, req.body ?? {});
   res.json({ ok: true });
 }));
+// 진행 중인 토론에만 쓰는 요청 (끝났거나 없는 토론이면 404)
+const liveDebate = (req, res) => {
+  const s = getDebate(req.params.id);
+  if (!s) res.status(404).json({ error: '진행 중인 토론을 찾을 수 없습니다.' });
+  return s;
+};
 app.post('/api/debates/:id/interject', wrap(async (req, res) => {
-  interject(getDebate(req.params.id), req.body.text, req.body.to);
+  const s = liveDebate(req, res);
+  if (!s) return;
+  interject(s, req.body?.text, req.body?.to);
   res.json({ ok: true });
 }));
 app.post('/api/debates/:id/stop', wrap(async (req, res) => {
-  requestStop(getDebate(req.params.id));
+  const s = liveDebate(req, res);
+  if (!s) return;
+  requestStop(s);
   res.json({ ok: true });
 }));
 app.post('/api/debates/:id/drafts', wrap(async (req, res) => res.json(await draftsFromDebate(req.params.id, req.body?.writers))));
@@ -237,6 +267,9 @@ app.post('/api/reviews/:id/refine', onReview((s, body) => refine(s, body)));
 app.post('/api/reviews/:id/choose', onReview((s, body) => choose(s, body)));
 app.post('/api/reviews/:id/discard', onReview((s) => discardCandidates(s)));
 app.post('/api/reviews/:id/retry', onReview((s, body) => retryReviewer(s, body.key, body.seat)));
+// 수정본에 고른 의견이 반영됐는지 리뷰어에게 다시 확인받는다
+app.post('/api/reviews/:id/check', onReview((s, body) => checkVersion(s, body.n)));
+app.post('/api/reviews/:id/check/stop', onReview((s) => stopCheck(s)));
 // 고른 의견을 새 CLI 채팅(또는 터미널)으로 넘긴다. 복사본은 채팅 화면에서 사용자가 확인한 뒤 만든다.
 app.post('/api/reviews/:id/handoff', wrap(async (req, res) => {
   const s = await loadReview(req.params.id);
@@ -319,6 +352,18 @@ app.get('/api/history', wrap(async (_req, res) => {
   const saved = (await listHistory()).filter((h) => !ids.has(h.id));
   res.json([...running, ...saved].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
 }));
+// 기록 본문 검색 (/api/history/:id보다 먼저 둔다)
+app.get('/api/history/search', wrap(async (req, res) => res.json(await searchHistory(req.query.q, req.query.kind))));
+// 프로젝트 묶음·상단 고정
+app.get('/api/organize', wrap(async (_req, res) => res.json(await getOrganize())));
+app.post('/api/projects', wrap(async (req, res) => res.json(await createProject(req.body?.name))));
+app.patch('/api/projects/:pid', wrap(async (req, res) => res.json(await renameProject(req.params.pid, req.body?.name))));
+app.delete('/api/projects/:pid', wrap(async (req, res) => res.json({ ok: await deleteProject(req.params.pid) })));
+app.put('/api/history/:id/project', wrap(async (req, res) => res.json({ ok: await setRecordProject(req.params.id, req.body?.projectId ?? null) })));
+app.put('/api/history/:id/pin', wrap(async (req, res) => res.json({ ok: await setRecordPinned(req.params.id, Boolean(req.body?.pinned)) })));
+// 의사결정 로그
+app.get('/api/decisions', wrap(async (_req, res) => res.json(await listDecisions())));
+app.put('/api/decisions/:id', wrap(async (req, res) => res.json(await saveDecision(req.params.id, req.body ?? {}))));
 app.patch('/api/history/:id', wrap(async (req, res) => {
   const title = String(req.body?.title ?? '').trim();
   if (!title) throw new Error('이름을 입력하세요.');
@@ -333,6 +378,7 @@ app.delete('/api/history/:id', wrap(async (req, res) => {
   forgetChat(req.params.id);
   forgetIdeation(req.params.id);
   await deleteHistory(req.params.id);
+  await forgetOrganize(req.params.id);
   await forgetShare(req.params.id);
   res.json({ ok: true });
 }));
@@ -345,6 +391,9 @@ app.get('/api/history/:id', wrap(async (req, res) => {
 // 링크 공유 (나만 / 링크가 있는 모든 사용자)
 app.get('/api/shares/:id', wrap(async (req, res) => res.json(await shareStatus(req.params.id))));
 app.put('/api/shares/:id', wrap(async (req, res) => res.json(await setShare(req.params.id, req.body?.access, req.body?.snapshot))));
+// 링크를 받은 사람이 남긴 의견 보기·지우기
+app.get('/api/shares/:id/comments', wrap(async (req, res) => res.json(await shareComments(req.params.id))));
+app.delete('/api/shares/:id/comments/:cid', wrap(async (req, res) => res.json(await deleteShareComment(req.params.id, req.params.cid))));
 
 // 빌드된 화면 제공 (개발 중에는 Vite가 대신 띄운다)
 const dist = fileURLToPath(new URL('../../web/dist', import.meta.url));

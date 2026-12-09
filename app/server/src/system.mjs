@@ -70,4 +70,9 @@ export async function openTerminal(dir, argv) {
 const shQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 const appleString = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const psString = (s) => `'${String(s).replace(/'/g, "''")}'`;
-const cmdQuote = (s) => (/^[\w@%+=:,./\\-]+$/.test(s) ? s : `"${String(s).replace(/"/g, '""')}"`);
+// cmd.exe는 따옴표 안에서도 줄바꿈으로 명령을 나누고 %VAR%를 펼친다. 그런 문자가 든 인자는 아예 거절한다.
+const cmdQuote = (s) => {
+  s = String(s);
+  if (/[\x00-\x1f%"]/.test(s)) throw new Error('터미널 명령에 쓸 수 없는 문자가 있습니다.');
+  return /^[\w@+=:,./\\-]+$/.test(s) ? s : `"${s}"`;
+};

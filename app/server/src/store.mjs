@@ -12,6 +12,7 @@ const PERSONAS = path.join(ROOT, 'personas.json');
 const LIVE = path.join(ROOT, 'live');
 const TEMPLATES = path.join(ROOT, 'templates.json');
 const ROLES = path.join(ROOT, 'roles.json');
+const PRESETS = path.join(ROOT, 'presets.json');
 const IMAGES = path.join(ROOT, 'images');
 const INTEGRATIONS = path.join(ROOT, 'integrations.json');
 const SETTINGS = path.join(ROOT, 'settings.json');
@@ -30,8 +31,31 @@ export const restartMarker = (() => {
 })();
 
 export async function saveRestartMarker(marker) {
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(RESTART, JSON.stringify({ ...marker, at: new Date().toISOString() }));
+  await writeJsonAtomic(RESTART, JSON.stringify({ ...marker, at: new Date().toISOString() }));
+}
+
+// JSON 파일 쓰기: 임시 파일에 다 쓴 뒤 이름을 바꿔, 쓰는 중에 꺼져도 파일이 반쯤 깨지지 않게 한다.
+// 같은 파일의 읽고-고치고-쓰기는 순서대로 처리해 동시에 온 변경이 서로 덮지 않게 한다.
+const fileQueues = new Map();
+
+export function queueFile(file, task) {
+  const next = (fileQueues.get(file) ?? Promise.resolve()).catch(() => {}).then(task);
+  const tail = next.catch(() => {});
+  fileQueues.set(file, tail);
+  tail.then(() => fileQueues.get(file) === tail && fileQueues.delete(file));
+  return next;
+}
+
+export async function writeJsonAtomic(file, value, options) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tmp, typeof value === 'string' ? value : JSON.stringify(value, null, 2), options);
+  try {
+    await rename(tmp, file);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
 }
 
 // 앱이 꺼지는 중이면 더는 기록을 쓰지 않는다. 끄면서 멈춘 AI의 '실패' 결과가 진행 중이던 기록을 덮지 않게 한다.
@@ -56,8 +80,7 @@ export async function getPersonas() {
 }
 
 export async function savePersonas(list) {
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(PERSONAS, JSON.stringify(list, null, 2));
+  await queueFile(PERSONAS, () => writeJsonAtomic(PERSONAS, list));
 }
 
 // 페르소나: 참가자·리뷰어가 어떤 역할과 성향으로 판단하는지 (관점은 '무엇을 중심으로', 페르소나는 '누구로서')
@@ -85,8 +108,7 @@ export async function getRoles() {
 }
 
 export async function saveRoles(list) {
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(ROLES, JSON.stringify(list, null, 2));
+  await queueFile(ROLES, () => writeJsonAtomic(ROLES, list));
 }
 
 // 참가자·리뷰어에게 줄 관점과 페르소나 지시 (토론·리뷰 프롬프트에 함께 넣는다)
@@ -141,8 +163,21 @@ export async function getTemplates() {
 }
 
 export async function saveTemplates(list) {
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(TEMPLATES, JSON.stringify(list, null, 2));
+  await queueFile(TEMPLATES, () => writeJsonAtomic(TEMPLATES, list));
+}
+
+// AI 조합 프리셋: 자주 쓰는 참가자 구성(AI·모델·관점·페르소나)과 토론 설정을 이름 붙여 저장한다
+export async function getPresets() {
+  try {
+    const list = JSON.parse(await readFile(PRESETS, 'utf8'));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function savePresets(list) {
+  await queueFile(PRESETS, () => writeJsonAtomic(PRESETS, list));
 }
 
 // 앱 설정: 처음 실행 안내를 마쳤는지, 기본으로 쓸 메인 AI, CLI 채팅 작업 폴더를 만들 위치(null이면 기본 위치),
@@ -158,19 +193,20 @@ export async function getSettings() {
   }
 }
 
-export async function saveSettings(patch) {
-  const next = { ...(await getSettings()), ...patch };
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(SETTINGS, JSON.stringify(next, null, 2));
-  return next;
+export function saveSettings(patch) {
+  return queueFile(SETTINGS, async () => {
+    const next = { ...(await getSettings()), ...patch };
+    await writeJsonAtomic(SETTINGS, next);
+    return next;
+  });
 }
 
 export async function saveHistory(session, { title, meta, data }) {
   if (closing) return;
-  await mkdir(HISTORY, { recursive: true });
   // 진행 중에 이름을 바꿨으면 그 이름을 쓴다
   const record = { id: session.id, kind: session.kind, createdAt: session.createdAt, title: session.title ?? title, meta, data };
-  await writeFile(path.join(HISTORY, `${session.id}.json`), JSON.stringify(record, null, 2));
+  const file = path.join(HISTORY, `${session.id}.json`);
+  await queueFile(file, () => writeJsonAtomic(file, record));
 }
 
 export async function listHistory() {
@@ -184,11 +220,23 @@ export async function listHistory() {
     files
       .filter((f) => f.endsWith('.json'))
       .map(async (f) => {
-        const r = JSON.parse(await readFile(path.join(HISTORY, f), 'utf8'));
-        return { id: r.id, kind: r.kind, createdAt: r.createdAt, title: r.title, meta: r.meta, agents: seatAgents(r.data) };
+        // 깨진 파일 하나 때문에 기록 목록 전체가 안 보이지 않게, 읽지 못한 파일은 건너뛴다
+        try {
+          const r = JSON.parse(await readFile(path.join(HISTORY, f), 'utf8'));
+          if (!r?.id) return null;
+          return { id: r.id, kind: r.kind, createdAt: String(r.createdAt ?? ''), title: r.title, meta: r.meta, agents: seatAgents(r.data), ...(ideationWaiting(r) && { waiting: true }) };
+        } catch {
+          return null;
+        }
       }),
   );
-  return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return records.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+// 아직 정리하지 않은 아이데이션 (마지막 말이 정리가 아니면 이어서 이야기할 수 있다 — 홈의 '이어 하기')
+function ideationWaiting(r) {
+  const list = r.kind === 'ideation' && Array.isArray(r.data?.messages) ? r.data.messages : null;
+  return Boolean(list?.length) && list[list.length - 1]?.from !== 'wrap';
 }
 
 // 기록에 참여한 AI (토론 참가자, 리뷰어, 문서를 고친 AI, 채팅에서 답한 AI). 같은 AI는 한 번만.
@@ -202,25 +250,34 @@ export function seatAgents(data) {
 }
 
 // 저장된 기록의 본문 일부를 바꾼다 (토론 초안 비교 결과를 붙일 때 등)
-export async function updateHistoryData(id, patch) {
-  const record = await getHistory(id);
-  if (!record || closing) return false;
-  record.data = { ...record.data, ...patch };
-  await writeFile(path.join(HISTORY, `${id}.json`), JSON.stringify(record, null, 2));
-  return true;
+export function updateHistoryData(id, patch) {
+  return editHistory(id, (record) => {
+    record.data = { ...record.data, ...patch };
+  });
 }
 
-export async function renameHistory(id, title) {
-  const record = await getHistory(id);
-  if (!record || closing) return false;
-  record.title = title;
-  await writeFile(path.join(HISTORY, `${id}.json`), JSON.stringify(record, null, 2));
-  return true;
+export function renameHistory(id, title) {
+  return editHistory(id, (record) => {
+    record.title = title;
+  });
+}
+
+function editHistory(id, change) {
+  if (!/^[\w-]+$/.test(id)) return Promise.resolve(false);
+  const file = path.join(HISTORY, `${id}.json`);
+  return queueFile(file, async () => {
+    const record = await getHistory(id);
+    if (!record || closing) return false;
+    change(record);
+    await writeJsonAtomic(file, record);
+    return true;
+  });
 }
 
 export async function deleteHistory(id) {
   if (!/^[\w-]+$/.test(id)) return;
-  await rm(path.join(HISTORY, `${id}.json`), { force: true });
+  const file = path.join(HISTORY, `${id}.json`);
+  await queueFile(file, () => rm(file, { force: true }));
   await rm(path.join(IMAGES, id), { recursive: true, force: true });
   await dropLive(id);
 }
@@ -346,6 +403,5 @@ export async function getIntegrations() {
 }
 
 export async function saveIntegrations(value) {
-  await mkdir(ROOT, { recursive: true });
-  await writeFile(INTEGRATIONS, JSON.stringify(value, null, 2), { mode: 0o600 });
+  await queueFile(INTEGRATIONS, () => writeJsonAtomic(INTEGRATIONS, value, { mode: 0o600 }));
 }

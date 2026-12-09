@@ -14,6 +14,8 @@
 //   env        실행할 때 더할 환경변수 (도구를 끄는 설정을 환경변수로 받는 CLI)
 //   files      실행 전에 임시 폴더에 둘 파일 { 이름: 내용 }. args에서 '{tmp}'가 임시 폴더 경로로 바뀐다.
 //   note       설정 화면에 보여 줄 짧은 안내
+//   winStdin   Windows에서는 '{prompt}' 인자 대신 stdin으로 보낸다 (파일 읽기 도구가 꺼진 CLI)
+//   fixedBin   대화 전용 실행은 찾은 이름과 상관없이 bin으로 한다
 export const SPECS = {};
 
 const result = (o) => o.result;
@@ -34,6 +36,8 @@ Object.assign(SPECS, {
     vendor: 'OpenClaude',
     args: ['-p', '--output-format', 'json', '--tools', '', '{prompt}'],
     readonly: 'flags',
+    // 도구를 꺼 두어 Windows에서 request.md를 읽지 못한다. Claude Code처럼 -p는 stdin도 받으므로 Windows에서는 stdin으로 보낸다.
+    winStdin: true,
     output: { json: result },
     model: ['--model', '{model}'],
     install: { npm: '@twigpine/openclaude' },
@@ -75,6 +79,8 @@ Object.assign(SPECS, {
     vendor: 'DeepSeek',
     args: ['run', '--json', '--permission-mode', 'read-only', '-'],
     readonly: 'flags',
+    // 카탈로그는 화면용 dsh-tui도 찾는다. 대화 전용 실행은 늘 dst로 한다.
+    fixedBin: true,
     output: { json: (o) => (o.ok ? o.text : '') },
   },
   zcode: {

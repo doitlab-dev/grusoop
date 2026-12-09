@@ -2,6 +2,7 @@ import { IdeationRoom, IdeationSetup } from './pages/Ideation';
 import { useRef, useState } from 'react';
 import { AppProvider, useApp, usableAgents } from './state';
 import { Home } from './pages/Home';
+import { Decisions } from './pages/Decisions';
 import { DebateSetup } from './pages/DebateSetup';
 import { DebateRoom } from './pages/DebateRoom';
 import { ReviewSetup } from './pages/ReviewSetup';
@@ -65,6 +66,8 @@ function Page({ route }: { route: string[] }) {
       return <Chat key={id ?? 'new'} id={id} />;
     case 'ideation':
       return id ? <IdeationRoom key={id} id={id} /> : <IdeationSetup />;
+    case 'decisions':
+      return <Decisions />;
     default:
       return <Home />;
   }

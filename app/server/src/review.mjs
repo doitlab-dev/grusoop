@@ -4,7 +4,7 @@ import path from 'node:path';
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { cleanDoc, createSession, emit, extractJson, revive } from './hub.mjs';
-import { dropLive, getHistory, loadImages, loadLive, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide } from './store.mjs';
+import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide, updateHistoryData } from './store.mjs';
 
 const reviews = new Map();
 
@@ -16,11 +16,15 @@ const MAX_EDITORS = 3;
 // 리뷰어가 검토하던 중이었으면 '중단됨'으로, 문서를 고치던 중이었으면 그 전 단계로 돌려놓는다.
 for (const saved of await loadLive('review')) {
   const session = revive(saved);
-  if (session.status === 'done' && !session.versions?.length) {
+  // 끝난 리뷰는 기록 파일에 다 있으므로 실시간 파일만 지운다 (기록에서 다시 읽는다)
+  if (session.status === 'done') {
     dropLive(session.id);
     continue;
   }
   reviews.set(session.id, session);
+  // 다시 검토하던 리뷰어는 앱이 꺼지며 멈췄다 ('검토 중'으로 남지 않게 오류로 끝내 둔다)
+  for (const key of session.retrying ?? []) emit(session, { type: 'reviewer-error', reviewer: key, message: '앱이 다시 시작되어 검토가 멈췄습니다. 다시 검토해 주세요.' });
+  session.retrying = [];
   if (session.status === 'reviewing') {
     session.status = 'interrupted';
     emit(session, { type: 'interrupted' });
@@ -33,6 +37,8 @@ for (const saved of await loadLive('review')) {
       session.producing = null;
       emit(session, { type: 'revise-error', message: '앱이 다시 시작되어 문서 수정이 멈췄습니다. 다시 요청해 주세요.' });
     }
+    // 끝난 리뷰로 돌아갔으면 남은 실시간 파일을 지운다 (다시 켤 때마다 같은 오류가 되살아나지 않게)
+    if (session.status === 'done' && !session.resumeProduce) dropLive(session.id);
   }
 }
 
@@ -78,12 +84,15 @@ function versionsOf(d) {
 export function reviewInfo(s) {
   const reviewerStatus = Object.fromEntries(s.reviewers.map((r) => [r.key, { state: s.events.length ? 'pending' : 'done' }]));
   let reviseError = null;
+  let checkError = null;
   for (const e of s.events) {
     if (e.type === 'reviewer-start') reviewerStatus[e.reviewer] = { state: 'running' };
     if (e.type === 'reviewer-done') reviewerStatus[e.reviewer] = { state: 'done', empty: !e.items?.length };
     if (e.type === 'reviewer-error') reviewerStatus[e.reviewer] = { state: 'error', message: e.message, limited: Boolean(e.limited) };
     if (e.type === 'revise-error') reviseError = e.message;
     if (e.type === 'revise-start' || e.type === 'revised' || e.type === 'candidates') reviseError = null;
+    if (e.type === 'check-error') checkError = { n: e.n, message: e.message };
+    if (e.type === 'check-start' || e.type === 'checked') checkError = null;
   }
   const { docName, docText, request, reviewers, items, versions = [], candidates = null, status, createdAt, images = [], parts = 1, source = null, sourcePath = null } = s;
   return {
@@ -105,6 +114,9 @@ export function reviewInfo(s) {
     sourcePath,
     reviewerStatus,
     reviseError,
+    // 반영 확인 중인 수정본 번호와 마지막 확인 오류
+    checking: s.checking ? s.checking.n : null,
+    checkError,
   };
 }
 
@@ -112,7 +124,7 @@ export function reviewInfo(s) {
 // AI가 지금 일하고 있는 리뷰 (검토, 다시 검토, 문서 수정)
 export function busyReviews() {
   return [...reviews.values()]
-    .filter((s) => s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length)
+    .filter((s) => s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length || s.checking)
     .map((s) => ({ id: s.id, title: s.title ?? s.docName }));
 }
 
@@ -128,6 +140,8 @@ export function runningReviews() {
       agents: seatAgents(s),
       running: s.status !== 'interrupted',
       interrupted: s.status === 'interrupted',
+      // 의견이나 수정본 후보를 사용자가 고를 차례 (홈의 '이어 하기')
+      ...((s.status === 'selecting' || s.status === 'choosing') && { waiting: true }),
     }));
 }
 
@@ -142,7 +156,7 @@ export function renameReview(id, title) {
 // 리뷰어나 수정 담당 AI가 아직 쓰고 있는 리뷰는 지우지 않는다
 export function forgetReview(id) {
   const s = reviews.get(id);
-  if (s && (s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length)) {
+  if (s && (s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length || s.checking)) {
     throw new Error('AI가 아직 작업 중인 리뷰는 지울 수 없습니다. 끝나거나 멈춘 뒤에 지우세요.');
   }
   reviews.delete(id);
@@ -172,7 +186,14 @@ export async function startReview({ docName, docText, request = '', reviewers, i
   launch(session);
   // 붙여넣은 글은 파일 이름이 없어 첫 리뷰어가 내용으로 제목을 짓는다
   if (!source?.base64 && session.docName === '붙여넣은 문서') {
-    summarizeTitle(session.reviewers[0], docText.slice(0, 4000)).then((t) => t && !session.title && renameReview(session.id, t));
+    summarizeTitle(session.reviewers[0], docText.slice(0, 4000))
+      .then(async (t) => {
+        if (!t || session.title || reviews.get(session.id) !== session) return;
+        renameReview(session.id, t);
+        // 제목이 오기 전에 이미 기록으로 저장된 리뷰면 기록 파일 이름도 바꾼다
+        if (session.versions?.length) await renameHistory(session.id, t);
+      })
+      .catch(() => {});
   }
   return session;
 }
@@ -304,8 +325,8 @@ async function reviewOne(session, r, attempt = 0) {
   emit(session, { type: 'reviewer-start', reviewer: r.key });
   const parts = splitDoc(session.docText);
   const index = session.reviewers.findIndex((x) => x.key === r.key);
-  const images = await loadImages(session.id, session.images);
   try {
+    const images = await loadImages(session.id, session.images);
     const raws = [];
     for (const part of assignedParts(session, index, parts)) {
       raws.push(await runAgent(r.agentId, r.model, reviewPrompt(session, r, part, parts.length), { images }));
@@ -341,6 +362,7 @@ export function retryReviewer(session, key, seat) {
   if (session.status !== 'selecting') throw new Error('의견을 고르는 단계에서만 다시 검토할 수 있습니다.');
   const r = session.reviewers.find((x) => x.key === key);
   if (!r) throw new Error('리뷰어를 찾을 수 없습니다.');
+  if (session.retrying?.includes(key)) throw new Error('이 리뷰어는 이미 다시 검토하고 있습니다.');
   if (seat?.agentId) Object.assign(r, { agentId: seat.agentId, model: seat.model ?? '', label: seat.label ?? seat.agentId });
   session.retrying = [...(session.retrying ?? []), key];
   session.attempts = (session.attempts ?? 0) + 1;
@@ -349,8 +371,9 @@ export function retryReviewer(session, key, seat) {
       markCommon(session.items);
       emit(session, { type: 'reviews-done', items: session.items });
     })
+    .catch((err) => emit(session, { type: 'reviewer-error', reviewer: key, message: err.message }))
     .finally(() => {
-      session.retrying = session.retrying.filter((k) => k !== key);
+      session.retrying = (session.retrying ?? []).filter((k) => k !== key);
     });
 }
 
@@ -419,6 +442,9 @@ export function refine(session, { base, comments = [], extra = '', editor, edito
 function produce(session, { seats, prompt, version, fallback }) {
   const editors = (seats ?? []).filter((s) => s?.agentId).slice(0, MAX_EDITORS);
   if (!editors.length) throw new Error('수정 담당 AI를 고르세요.');
+  // 다시 검토가 끝나기 전에 고치면 새로 올 의견이 빠진 채로 고쳐진다
+  if (session.retrying?.length) throw new Error('다시 검토하는 리뷰어가 있습니다. 검토가 끝난 뒤에 고쳐 주세요.');
+  if (session.checking) throw new Error('반영을 확인하고 있습니다. 확인이 끝난 뒤에 고쳐 주세요.');
   session.status = 'revising';
   // 다시 시작해도 같은 요청으로 이어서 고칠 수 있게 요청 내용을 세션에 남긴다
   session.producing = { seats: editors, prompt, version, fallback };
@@ -469,6 +495,81 @@ export function discardCandidates(session) {
   session.status = session.candidates?.fallback ?? 'selecting';
   session.candidates = null;
   emit(session, { type: 'candidates-discarded' });
+}
+
+/* 반영 확인: 수정본에 반영하기로 한 의견을, 그 의견을 낸 리뷰어가 다시 보고 해결됐는지 판정한다 */
+const CHECK_STATES = { 해결: 'resolved', '일부 반영': 'partial', 미해결: 'unresolved' };
+
+function checkPrompt(session, r, items, text) {
+  return [
+    '당신은 앞서 이 기획 문서를 검토한 리뷰어입니다. 문서가 수정되었습니다.',
+    seatGuide(r),
+    '아래 [확인할 의견]이 [수정된 문서]에 실제로 반영되었는지만 판정하세요. 새 의견을 내지 마세요.',
+    '정책 결정이 필요한 값(횟수, 기간, 금액 등)은 일부러 [대괄호]로 비워 두었습니다. 의견이 요구한 항목이 문서에 생겼다면 값이 비어 있다는 이유만으로 덜 반영됐다고 보지 마세요.',
+    `\n[확인할 의견]\n${items.map((it) => `- id: ${it.id} / (${it.severity}, ${it.location}) ${it.text}`).join('\n')}`,
+    `\n[수정된 문서: ${session.docName}]\n${text.slice(0, 60000)}`,
+    '\n아래 형식의 JSON 배열 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
+    '[{"id": "의견 id 그대로", "state": "해결|일부 반영|미해결", "reason": "판단 근거 한 문장"}]',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+// 수정본(n)에 반영하기로 한 의견을 리뷰어별로 나눠 동시에 확인한다. 결과는 그 수정본의 check로 기록에 남는다.
+export function checkVersion(session, n) {
+  if (session.status !== 'done') throw new Error('수정본이 나온 뒤에 반영 확인을 할 수 있습니다.');
+  if (session.checking) throw new Error('이미 반영을 확인하고 있습니다.');
+  const version = session.versions.find((v) => v.n === Number(n)) ?? session.versions[session.versions.length - 1];
+  if (!version?.text?.trim()) throw new Error('확인할 수정본 글이 없습니다.');
+  if (version.source !== 'items') throw new Error('의견을 골라 만든 수정본만 반영 확인을 할 수 있습니다.');
+  const items = session.items.filter((it) => (version.itemIds ?? []).includes(it.id));
+  if (!items.length) throw new Error('이 수정본에는 반영하기로 한 의견이 없습니다.');
+  // 의견을 낸 리뷰어별로 묶는다 (그 리뷰어가 빠졌으면 첫 리뷰어가 대신 본다)
+  const groups = new Map();
+  for (const it of items) {
+    const r = session.reviewers.find((x) => x.key === it.reviewer) ?? session.reviewers[0];
+    if (!groups.has(r.key)) groups.set(r.key, { r, items: [] });
+    groups.get(r.key).items.push(it);
+  }
+  const abort = new AbortController();
+  session.checking = { n: version.n, abort };
+  emit(session, { type: 'check-start', n: version.n, count: items.length });
+  (async () => {
+    const images = await loadImages(session.id, session.images).catch(() => []);
+    const results = {};
+    const errors = [];
+    await Promise.all(
+      [...groups.values()].map(async ({ r, items: mine }) => {
+        try {
+          const raw = await runAgent(r.agentId, r.model, checkPrompt(session, r, mine, version.text), { images, signal: abort.signal });
+          const ids = new Set(mine.map((it) => it.id));
+          for (const x of extractJson(raw, '[') ?? []) {
+            if (!x || !ids.has(x.id)) continue;
+            results[x.id] = { state: CHECK_STATES[x.state] ?? 'unresolved', reason: String(x.reason ?? '').slice(0, 300), reviewer: r.key };
+          }
+          if (mine.some((it) => !results[it.id])) errors.push({ reviewer: r.key, message: `${r.label}: 판정을 읽지 못한 의견이 있습니다.` });
+        } catch (err) {
+          errors.push({ reviewer: r.key, message: `${r.label}: ${err.message}`, limited: Boolean(err.limited) });
+        }
+      }),
+    );
+    if (abort.signal.aborted) {
+      emit(session, { type: 'check-error', n: version.n, message: '반영 확인을 멈췄습니다.' });
+      return;
+    }
+    const check = { at: new Date().toISOString(), total: items.length, results, errors };
+    session.versions = session.versions.map((v) => (v.n === version.n ? { ...v, check } : v));
+    await updateHistoryData(session.id, { versions: session.versions });
+    emit(session, { type: 'checked', n: version.n, check });
+  })()
+    .catch((err) => emit(session, { type: 'check-error', n: version.n, message: err.message }))
+    .finally(() => {
+      session.checking = null;
+    });
+}
+
+export function stopCheck(session) {
+  session.checking?.abort.abort();
 }
 
 async function addVersion(session, v) {

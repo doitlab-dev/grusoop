@@ -12,13 +12,15 @@ import { Token } from '@astryxdesign/core/Token';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Switch } from '@astryxdesign/core/Switch';
-import { api, isImageFile, readFileBase64, REVIEW_DRAFT_KEY, toUploads, type Seat, type Template } from '../api';
+import { api, isImageFile, readFileBase64, REVIEW_DRAFT_KEY, toUploads, type Preset, type Seat, type Template } from '../api';
 import { desktop } from '../desktop';
 import { Shell } from '../components/Shell';
 import { SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { AttachBar, LinkImport } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
+import { PresetBar, presetSeats } from '../components/PresetBar';
+import { TopicRefiner } from '../components/TopicRefiner';
 
 const ACCEPT = '.docx,.pdf,.pptx,.xlsx,.hwpx,.md,.txt';
 
@@ -35,7 +37,7 @@ function takeDraft(): { name: string; text: string; from?: 'chat' } | null {
 }
 
 export function ReviewSetup() {
-  const { agents, personas, go } = useApp();
+  const { agents, personas, roles, go } = useApp();
   const usable = usableAgents(agents);
   const [draft] = useState(takeDraft);
   const [source, setSource] = useState(draft ? 'paste' : 'file');
@@ -50,6 +52,18 @@ export function ReviewSetup() {
   const [request, setRequest] = useState('');
   const [seats, setSeats] = useState<Seat[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [presetNote, setPresetNote] = useState<string | null>(null);
+
+  // 프리셋을 고르면 리뷰어 구성을 한 번에 바꾼다 (지금 쓸 수 없는 AI는 뺀다)
+  function applyPreset(p: Preset) {
+    const { seats: next, skipped } = presetSeats(p, usable, personas, roles);
+    if (next.length) setSeats(next);
+    setPresetNote(!next.length ? `'${p.name}'의 AI가 지금 연결되어 있지 않습니다.` : skipped ? `연결되지 않은 AI ${skipped}명은 빼고 채웠습니다.` : null);
+  }
+
+  const currentPreset = () => ({
+    seats: seats.filter((s) => s.agentId).map((s) => ({ agentId: s.agentId, model: s.model, personaId: s.persona?.id ?? null, roleId: s.role?.id ?? null })),
+  });
 
   useEffect(() => {
     if (seats.length || !usable.length || !personas.length) return;
@@ -238,6 +252,15 @@ export function ReviewSetup() {
             rows={3}
             placeholder="예: 출시 전 마지막 검토입니다. 예외 케이스와 일정 리스크를 중점적으로 봐주세요."
           />
+          <TopicRefiner
+            kind="review"
+            value={request}
+            seat={seats.find((s) => s.agentId)}
+            onApply={(v) => {
+              setRequest(v);
+              setActiveTemplate(null);
+            }}
+          />
           {templateName === null ? (
             <HStack gap={1}>
               <Button label="이 요청을 템플릿으로 저장" variant="ghost" size="sm" isDisabled={!request.trim()} onClick={() => setTemplateName('')} />
@@ -252,6 +275,9 @@ export function ReviewSetup() {
         </VStack>
 
         <Divider />
+
+        <PresetBar onApply={applyPreset} current={currentPreset} canSave={seatsReady(seats)} hint="고르면 리뷰어 구성이 한 번에 바뀝니다" />
+        {presetNote && <Banner status="warning" title={presetNote} />}
 
         <SeatList seats={seats} onChange={setSeats} noun="리뷰어" />
 
