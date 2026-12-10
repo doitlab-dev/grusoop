@@ -1,7 +1,7 @@
 // 기록과 관점(페르소나)을 이 PC의 ~/.ai-council 폴더에 저장한다.
 // 링크 공유는 share.mjs가 맡는다.
 import { readFileSync, rmSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -46,10 +46,14 @@ export function queueFile(file, task) {
   return next;
 }
 
+// 기록·설정은 이 PC 사용자만 읽게 한다 (폴더 0700, 파일 0600). Windows는 권한 방식이 달라 건너뛴다.
+export const PRIVATE_FILE = { mode: 0o600 };
+const PRIVATE_DIR = { recursive: true, mode: 0o700 };
+
 export async function writeJsonAtomic(file, value, options) {
-  await mkdir(path.dirname(file), { recursive: true });
+  await mkdir(path.dirname(file), PRIVATE_DIR);
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, typeof value === 'string' ? value : JSON.stringify(value, null, 2), options);
+  await writeFile(tmp, typeof value === 'string' ? value : JSON.stringify(value, null, 2), { ...PRIVATE_FILE, ...options });
   try {
     await rename(tmp, file);
   } catch (err) {
@@ -63,6 +67,18 @@ let closing = false;
 export function closeStore() {
   closing = true;
 }
+
+// 앱을 켤 때 한 번: 예전 버전이 기본 권한으로 만든 데이터 폴더·파일을 이 PC 사용자만 읽게 바꾼다 (실패는 무시)
+async function lockDown(dir) {
+  await chmod(dir, 0o700).catch(() => {});
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) await lockDown(p);
+    else if (e.isFile()) await chmod(p, 0o600).catch(() => {});
+  }
+}
+if (process.platform !== 'win32') mkdir(ROOT, PRIVATE_DIR).then(() => lockDown(ROOT)).catch(() => {});
 
 const DEFAULT_PERSONAS = [
   { id: 'business', name: '사업 관점', description: '수익성, 시장, 경쟁사 대비 차별점을 중심으로 판단합니다.' },
@@ -307,8 +323,8 @@ export function saveLive(session) {
   const body = JSON.stringify(rest);
   const file = path.join(LIVE, `${session.id}.json`);
   return queueLive(session.id, async () => {
-    await mkdir(LIVE, { recursive: true });
-    await writeFile(`${file}.tmp`, body);
+    await mkdir(LIVE, PRIVATE_DIR);
+    await writeFile(`${file}.tmp`, body, PRIVATE_FILE);
     await rename(`${file}.tmp`, file);
   });
 }
@@ -338,21 +354,43 @@ export async function loadLive(kind) {
 const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 const MAX_IMAGES = 6;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// 한 세션(채팅·토론·리뷰)에 쌓이는 이미지 상한. 채팅에서 계속 붙여 넣어도 디스크를 채우지 않게 한다.
+const MAX_SESSION_IMAGES = 30;
+const MAX_SESSION_IMAGE_BYTES = 100 * 1024 * 1024;
+
+async function sessionImageUsage(dir) {
+  let count = 0;
+  let bytes = 0;
+  const names = await readdir(dir).catch(() => []);
+  for (const name of names) {
+    if (!/^\d+\.\w+$/.test(name)) continue; // 원본 파일(source.*)은 따로 센다
+    count += 1;
+    bytes += (await stat(path.join(dir, name)).catch(() => ({ size: 0 }))).size;
+  }
+  return { count, bytes };
+}
 
 export async function saveImages(sessionId, images = [], start = 0) {
   if (!images.length) return [];
   if (images.length > MAX_IMAGES) throw new Error(`이미지는 ${MAX_IMAGES}장까지 첨부할 수 있습니다.`);
   const dir = path.join(IMAGES, sessionId);
-  await mkdir(dir, { recursive: true });
-  const saved = [];
-  for (const [i, img] of images.entries()) {
+  await mkdir(dir, PRIVATE_DIR);
+  const bufs = images.map((img) => {
     const ext = String(img.name ?? '').toLowerCase().split('.').pop();
-    const mediaType = IMAGE_TYPES[ext];
-    if (!mediaType) throw new Error(`이미지 형식이 아닙니다: ${img.name}`);
-    const buf = Buffer.from(img.base64, 'base64');
+    if (!IMAGE_TYPES[ext]) throw new Error(`이미지 형식이 아닙니다: ${img.name}`);
+    const buf = Buffer.from(String(img.base64 ?? ''), 'base64');
     if (buf.length > MAX_IMAGE_BYTES) throw new Error(`이미지가 너무 큽니다(5MB까지): ${img.name}`);
+    return { img, ext, buf };
+  });
+  const used = await sessionImageUsage(dir);
+  const adding = bufs.reduce((n, b) => n + b.buf.length, 0);
+  if (used.count + bufs.length > MAX_SESSION_IMAGES) throw new Error(`이미지는 한 대화에 ${MAX_SESSION_IMAGES}장까지 붙일 수 있습니다. 새 대화에서 이어 가세요.`);
+  if (used.bytes + adding > MAX_SESSION_IMAGE_BYTES) throw new Error('이 대화에 붙인 이미지가 너무 많습니다(모두 합쳐 100MB까지). 새 대화에서 이어 가세요.');
+  const saved = [];
+  for (const [i, { img, ext, buf }] of bufs.entries()) {
+    const mediaType = IMAGE_TYPES[ext];
     const file = `${start + i + 1}.${ext}`;
-    await writeFile(path.join(dir, file), buf);
+    await writeFile(path.join(dir, file), buf, PRIVATE_FILE);
     saved.push({ name: img.name, file, mediaType });
   }
   return saved;
@@ -377,9 +415,9 @@ export async function saveSource(sessionId, { name, base64 }) {
   const buf = Buffer.from(base64, 'base64');
   if (!buf.length || buf.length > MAX_SOURCE_BYTES) return null;
   const dir = path.join(IMAGES, sessionId);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, PRIVATE_DIR);
   const file = `source${ext}`;
-  await writeFile(path.join(dir, file), buf);
+  await writeFile(path.join(dir, file), buf, PRIVATE_FILE);
   return { name, file, size: buf.length };
 }
 

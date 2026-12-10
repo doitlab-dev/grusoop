@@ -4,6 +4,7 @@ import path from 'node:path';
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { cleanDoc, createSession, emit, extractJson, revive } from './hub.mjs';
+import { fence } from './promptGuard.mjs';
 import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide, updateHistoryData } from './store.mjs';
 
 const reviews = new Map();
@@ -286,15 +287,18 @@ function assignedParts(session, reviewerIndex, parts) {
 
 function reviewPrompt(session, r, part, total) {
   const split = total > 1;
+  const f = fence();
   return [
     '당신은 기획 문서를 검토하는 리뷰어입니다.',
+    f.rule,
     seatGuide(r),
     session.request ? `작성자의 요청: ${session.request}` : '',
     session.images?.length ? `화면 시안 등 이미지 ${session.images.length}장이 함께 첨부되어 있습니다. 문서 내용과 이미지가 어긋나는 곳도 찾아 주세요.` : '',
-    split ? `\n문서가 길어 ${total}부분으로 나눠 검토합니다. 아래 목차로 전체 구조를 참고하고, 지금 받은 부분만 검토하세요.\n[문서 목차]\n${outline(session.docText)}` : '',
-    split
-      ? `\n[문서: ${session.docName} — ${part.index + 1}/${total}부분${part.title ? ` (${part.title})` : ''}]\n${part.text}`
-      : `\n[문서: ${session.docName}]\n${part.text}`,
+    split ? `\n문서가 길어 ${total}부분으로 나눠 검토합니다. 아래 목차로 전체 구조를 참고하고, 지금 받은 부분만 검토하세요.\n${f.wrap('문서 목차', outline(session.docText))}` : '',
+    '\n' +
+      (split
+        ? f.wrap(`문서 ${session.docName} — ${part.index + 1}/${total}부분${part.title ? ` (${part.title})` : ''}`, part.text)
+        : f.wrap(`문서 ${session.docName}`, part.text)),
     '\n문서의 문제점과 개선점을 찾아 아래 형식의 JSON 배열 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
     '[{"severity": "중요|보통|제안", "location": "해당 섹션 번호나 제목", "issue": "무엇이 문제이고 어떻게 고치면 좋은지 1~2문장"}]',
     `의견은 ${split ? '2~6' : '3~8'}개, 중요한 것부터. 문서에 없는 내용을 지어내지 마세요.`,
@@ -387,10 +391,12 @@ const EDIT_RULES = [
 ];
 
 function revisePrompt(session, selected, extra) {
+  const f = fence();
   return [
     '당신은 기획 문서를 고치는 편집자입니다. 아래 문서에 선택된 리뷰 의견만 반영해 수정하세요.',
-    `\n[원본 문서: ${session.docName}]\n${session.docText.slice(0, 60000)}`,
-    `\n[반영할 의견]\n${selected.map((s, i) => `${i + 1}. (${s.severity}, ${s.location}) ${s.text}`).join('\n')}`,
+    f.rule,
+    '\n' + f.wrap(`원본 문서 ${session.docName}`, session.docText.slice(0, 60000)),
+    '\n' + f.wrap('반영할 의견', selected.map((s, i) => `${i + 1}. (${s.severity}, ${s.location}) ${s.text}`).join('\n')),
     extra ? `\n[추가 지시]\n${extra}` : '',
     ...EDIT_RULES,
   ]
@@ -399,10 +405,13 @@ function revisePrompt(session, selected, extra) {
 }
 
 function refinePrompt(session, baseText, comments, extra) {
+  const f = fence();
   return [
     '당신은 기획 문서를 고치는 편집자입니다. 사용자가 아래 문서의 특정 부분에 코멘트를 달았습니다. 코멘트가 가리키는 부분만 요청대로 고치세요.',
-    `\n[현재 문서: ${session.docName}]\n${baseText.slice(0, 60000)}`,
-    `\n[코멘트]\n${comments.map((c, i) => `${i + 1}. 대상: "${c.quote.slice(0, 500)}"\n   요청: ${c.note}`).join('\n')}`,
+    f.rule,
+    '\n' + f.wrap(`현재 문서 ${session.docName}`, baseText.slice(0, 60000)),
+    // 코멘트의 '요청'은 사용자가 직접 쓴 지시라 칸 밖에 둔다. '대상'은 문서에서 고른 글이라 칸 안에 둔다.
+    `\n[코멘트]\n${comments.map((c, i) => `${i + 1}. 대상:\n${f.wrap('코멘트 대상 글', c.quote.slice(0, 500))}\n   요청: ${c.note}`).join('\n')}`,
     extra ? `\n[추가 지시]\n${extra}` : '',
     ...EDIT_RULES,
   ]
@@ -501,13 +510,15 @@ export function discardCandidates(session) {
 const CHECK_STATES = { 해결: 'resolved', '일부 반영': 'partial', 미해결: 'unresolved' };
 
 function checkPrompt(session, r, items, text) {
+  const f = fence();
   return [
     '당신은 앞서 이 기획 문서를 검토한 리뷰어입니다. 문서가 수정되었습니다.',
+    f.rule,
     seatGuide(r),
     '아래 [확인할 의견]이 [수정된 문서]에 실제로 반영되었는지만 판정하세요. 새 의견을 내지 마세요.',
     '정책 결정이 필요한 값(횟수, 기간, 금액 등)은 일부러 [대괄호]로 비워 두었습니다. 의견이 요구한 항목이 문서에 생겼다면 값이 비어 있다는 이유만으로 덜 반영됐다고 보지 마세요.',
-    `\n[확인할 의견]\n${items.map((it) => `- id: ${it.id} / (${it.severity}, ${it.location}) ${it.text}`).join('\n')}`,
-    `\n[수정된 문서: ${session.docName}]\n${text.slice(0, 60000)}`,
+    '\n' + f.wrap('확인할 의견', items.map((it) => `- id: ${it.id} / (${it.severity}, ${it.location}) ${it.text}`).join('\n')),
+    '\n' + f.wrap(`수정된 문서 ${session.docName}`, text.slice(0, 60000)),
     '\n아래 형식의 JSON 배열 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
     '[{"id": "의견 id 그대로", "state": "해결|일부 반영|미해결", "reason": "판단 근거 한 문장"}]',
   ]

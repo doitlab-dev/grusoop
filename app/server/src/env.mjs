@@ -13,6 +13,9 @@ const PARENT_SESSION = new Set([
   'CLAUDE_CODE_MESSAGING_SOCKET',
   'CLAUDE_CODE_MESSAGING_TOKEN',
   'CLAUDE_CODE_PLUGIN_DIRS',
+  // 로컬 API 토큰: AI CLI·터미널이 로컬 서버를 대신 부르지 못하게 넘기지 않는다
+  'GRUSOOP_API_TOKEN',
+  'GRUSOOP_NO_API_TOKEN',
 ]);
 
 export function childEnv(extra = {}) {

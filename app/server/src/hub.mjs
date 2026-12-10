@@ -100,14 +100,16 @@ export function extractJson(text, open = '{') {
   const close = open === '{' ? '}' : ']';
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   const body = fenced ? fenced[1] : text;
-  const start = body.indexOf(open);
   const end = body.lastIndexOf(close);
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(body.slice(start, end + 1));
-  } catch {
-    return null;
+  // 앞에 "[보안 경고] …" 같은 괄호 섞인 문장이 붙어 와도, 여는 괄호 후보를 앞에서부터 차례로 시도한다
+  for (let start = body.indexOf(open), tries = 0; start >= 0 && start < end && tries < 20; start = body.indexOf(open, start + 1), tries++) {
+    try {
+      return JSON.parse(body.slice(start, end + 1));
+    } catch {
+      // 다음 후보
+    }
   }
+  return null;
 }
 
 // AI가 문서 전체를 ```markdown 블록으로 감싸 보내면 벗겨 낸다

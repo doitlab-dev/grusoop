@@ -1,7 +1,7 @@
 // 결과를 PDF로 저장: 마크다운을 화면과 같은 서식의 HTML로 만들어
 // 데스크톱 앱은 숨은 창에서 PDF로 바로 저장하고, 브라우저는 인쇄 창(PDF로 저장)을 연다.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Markdown } from '@astryxdesign/core/Markdown';
+import { SafeMarkdown as Markdown } from './components/SafeMarkdown';
 import { desktop } from './desktop';
 
 // 지금 화면에 쓰인 스타일(디자인 시스템 포함)을 그대로 가져간다

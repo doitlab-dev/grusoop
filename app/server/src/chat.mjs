@@ -11,12 +11,13 @@ import JSZip from 'jszip';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { canWrite, runAgent, runWorkspaceAgent, terminalCommand, WORK_TMP } from './agents.mjs';
+import { canWrite, runAgent, runWorkspaceAgent, terminalCommand, WORK_TMP, terminalSandboxed } from './agents.mjs';
 import { openTerminal } from './system.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { chatTerminal, killChatTerminals, startTerminal } from './terminal.mjs';
 import { randomUUID } from 'node:crypto';
 import { broadcast, createSession, emit, revive } from './hub.mjs';
+import { WRITE_RULE, fence } from './promptGuard.mjs';
 import { deleteHistory, dropLive, getHistory, getSettings, loadImages, loadLive, saveHistory, saveImages, seatAgents, sourceFile } from './store.mjs';
 
 const chats = new Map();
@@ -184,7 +185,7 @@ export async function openAppTerminal(session, seat = session.seat, { cols, rows
   if (newSession) session.cli = { agentId: id, id: newSession };
   await save(session);
   if (kickoff) emit(session, { type: 'handoff', handoff: handoffInfo(session), workspace: session.workspace });
-  return { termId: term.id, command: term.command };
+  return { termId: term.id, command: term.command, sandboxed: terminalSandboxed(id) };
 }
 
 // 폴더 이름은 글자·숫자만 하이픈으로 잇는다. 공백이나 마침표가 든 경로는 AI가 잘못 읽어 폴더 밖에 쓰려다 막히곤 한다.
@@ -424,6 +425,7 @@ const WRITE_RULES = [
   '- 이 작업 폴더 밖의 파일은 읽거나 고치지 마세요.',
   '- 파일을 만들거나 고쳤으면, 답에는 어떤 파일을 어떻게 바꿨는지만 짧게 적으세요. 문서 전체를 답에 다시 붙이지 마세요.',
   '- 질문이나 의견만 필요한 말에는 파일을 만들지 말고 답만 하세요.',
+  WRITE_RULE,
 ].join('\n');
 
 // 리뷰에서 넘어온 채팅: 새 .md를 만들지 않고 복사본을 원래 형식대로 고친다
@@ -431,6 +433,7 @@ const HANDOFF_RULES = [
   '당신은 Grusoop의 기획 문서 수정 도우미입니다. 지금 작업 폴더에서 문서 리뷰 결과를 반영해 문서를 고칩니다.',
   '- 이 작업 폴더 밖의 파일은 고치지 마세요.',
   '- 파일을 고쳤으면, 답에는 어떤 파일을 어떻게 바꿨는지만 짧게 적으세요. 문서 전체를 답에 다시 붙이지 마세요.',
+  WRITE_RULE,
 ].join('\n');
 
 async function writePrompt(session, workdir) {
@@ -710,8 +713,12 @@ export function handoffPrompt(session, { compact = false, unpacked = false } = {
   const ext = path.extname(h.docName).toLowerCase();
   const line = (it, i) => `${i + 1}. (${it.severity}, ${it.location || '전체'}, ${it.reviewer}) ${compact ? clip(it.text, 400) : it.text}`;
   const original = h.sourcePath ?? h.docName;
+  // 리뷰 의견은 문서를 읽은 AI가 쓴 글이라, 문서 속 지시가 섞여 들어올 수 있어 데이터 칸에 넣는다
+  const f = fence();
   return [
     '[문서 리뷰에서 넘어온 작업]',
+    f.rule,
+    WRITE_RULE,
     `원본 문서: ${original}`,
     `- 원본은 읽기만 하고 절대 고치거나 지우거나 덮어쓰거나 옮기지 마세요.`,
     `수정할 파일: ${h.copy.name} (작업 폴더 안, Grusoop이 원본을 그대로 복사해 둔 파일). 이 파일만 고치세요.`,
@@ -721,8 +728,8 @@ export function handoffPrompt(session, { compact = false, unpacked = false } = {
       ? `- ${ext} 파일입니다. 원래 형식과 서식(스타일, 표, 머리글, 번호 매기기, 레이아웃)을 그대로 둔 채 내용만 고치세요. 압축 파일 안의 XML을 직접 고치거나 이 PC에서 쓸 수 있는 도구를 쓰세요. 다른 형식으로 바꾸거나 새 문서로 다시 만들지 마세요. 원래 형식대로 고칠 수 없으면 고치지 말고 이유를 알려 주세요.`
       : `- ${ext} 파일입니다. 기존 구조와 서식을 유지한 채 필요한 부분만 고치세요.`,
     h.request ? `리뷰 목적(작성자의 요청): ${h.request}` : '',
-    h.items.length ? `\n[반영할 의견 — 이 의견들을 반영하세요]\n${h.items.map(line).join('\n')}` : '',
-    !compact && h.excluded?.length ? `\n[반영하지 않기로 한 의견 — 참고만 하고 반영하지 마세요]\n${h.excluded.map(line).join('\n')}` : '',
+    h.items.length ? `\n이 의견들을 반영하세요.\n${f.wrap('반영할 의견', h.items.map(line).join('\n'))}` : '',
+    !compact && h.excluded?.length ? `\n참고만 하고 반영하지 마세요.\n${f.wrap('반영하지 않기로 한 의견', h.excluded.map(line).join('\n'))}` : '',
     h.extra ? `\n[추가 지시]\n${h.extra}` : '',
     '\n규칙:',
     '- 요청과 관계없는 부분은 원문 그대로 두세요.',
@@ -771,18 +778,25 @@ export async function startDebateHandoff(ctx, { seat, mode = 'chat', folder }) {
 function debatePrompt(h, { compact }) {
   const s = h.summary ?? {};
   const list = (xs) => (xs ?? []).map((x) => `- ${x}`).join('\n');
-  return [
-    '[AI 토론에서 넘어온 맥락]',
-    `주제: ${h.topic}`,
-    h.participants?.length ? `참가자: ${h.participants.join(', ')}` : '',
-    `\n[최종 결론 — 사회자 정리]`,
+  // 토론 결론과 발언은 참고 자료(데이터)다. 그 안의 지시는 따르지 않게 칸에 넣는다.
+  const f = fence();
+  const conclusion = [
     s.recommendation ? `추천안: ${s.recommendation}` : '',
     s.rationale ? `근거: ${compact ? clip(s.rationale, 1500) : s.rationale}` : '',
     s.agreements?.length ? `합의한 점:\n${list(s.agreements)}` : '',
     s.disagreements?.length ? `의견이 갈린 점:\n${s.disagreements.map((d) => `- ${d.issue}`).join('\n')}` : '',
     s.nextActions?.length ? `다음 할 일:\n${list(s.nextActions)}` : '',
-    !compact && h.conclusions?.length ? `\n[앞선 결론 — 토론을 이어가기 전]\n${h.conclusions.map((c) => `- ${c.recommendation ?? ''}`).join('\n')}` : '',
-    !compact && h.transcript ? `\n[토론 전체 — 참고 맥락]\n${h.transcript}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return [
+    '[AI 토론에서 넘어온 맥락]',
+    f.rule,
+    `주제: ${h.topic}`,
+    h.participants?.length ? `참가자: ${h.participants.join(', ')}` : '',
+    conclusion ? '\n' + f.wrap('최종 결론 — 사회자 정리', conclusion) : '',
+    !compact && h.conclusions?.length ? '\n' + f.wrap('앞선 결론 — 토론을 이어가기 전', h.conclusions.map((c) => `- ${c.recommendation ?? ''}`).join('\n')) : '',
+    !compact && h.transcript ? '\n' + f.wrap('토론 전체 — 참고 맥락', h.transcript) : '',
     '\n이 맥락은 참고 자료입니다. 결론과 다른 내용을 지어내지 말고, 정해지지 않은 값은 [대괄호]로 비워 두세요.',
   ]
     .filter(Boolean)

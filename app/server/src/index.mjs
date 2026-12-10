@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { detectAgents, installAgent, stopAllAgents, listModels, setAgentAllowed, startLogin, testAgent, usageSummary } from './agents.mjs';
@@ -17,6 +18,20 @@ import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker
 import { cleanPresets, refineTopic } from './presets.mjs';
 
 const app = express();
+app.disable('x-powered-by');
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  // 디자인 시스템이 Google Fonts(Figtree)를 불러온다
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
 
 // 이 PC의 다른 웹사이트가 로컬 서버를 부르지 못하게, 다른 출처에서 온 요청은 막는다 (앱 화면과 개발용 Vite만 허용)
 // 주소(Host)도 이 PC 이름만 받는다. 다른 사이트가 자기 주소를 127.0.0.1로 바꿔 부르는 공격(DNS rebinding)을 막는다.
@@ -30,7 +45,37 @@ app.use((req, res, next) => {
   if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return res.status(403).json({ error: '허용되지 않은 요청입니다.' });
   next();
 });
-app.use(express.json({ limit: '60mb' }));
+// 같은 PC의 다른 프로그램이 로컬 API를 부르지 못하게, 서버를 켤 때 만든 무작위 토큰을 앱 화면만 받아 쓴다 (메모리에만 둔다).
+// 앱은 창 주소의 ?t=로 넘기고, 화면은 모든 요청에 X-Grusoop-Token(또는 EventSource·이미지 주소의 ?t=)을 붙인다.
+// 개발 중(Vite)에는 GRUSOOP_NO_API_TOKEN=1로 끈다.
+// --no-api-token 인자도 받는다 (Windows 셸에서도 쓰려고). 읽은 뒤 환경변수에서 지워 자식 프로세스로 새지 않게 한다.
+const noToken = process.env.GRUSOOP_NO_API_TOKEN === '1' || process.argv.includes('--no-api-token');
+export const apiToken = noToken ? '' : process.env.GRUSOOP_API_TOKEN || randomBytes(24).toString('base64url');
+delete process.env.GRUSOOP_API_TOKEN;
+const tokenBuf = Buffer.from(apiToken);
+app.use('/api', (req, res, next) => {
+  if (!apiToken) return next();
+  const got = req.get('x-grusoop-token') ?? (typeof req.query.t === 'string' ? req.query.t : '');
+  const buf = Buffer.from(String(got));
+  if (buf.length === tokenBuf.length && timingSafeEqual(buf, tokenBuf)) return next();
+  res.status(401).json({ error: '앱 화면에서만 쓸 수 있습니다. 앱을 다시 열어 주세요.' });
+});
+
+// 기본 보안 헤더. 화면은 이 서버의 파일만 쓰므로 CSP로 바깥 스크립트·프레임을 막는다.
+app.use((_req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': CSP,
+  });
+  next();
+});
+
+// 요청 크기: 문서·이미지를 실어 보내는 요청만 크게 받고 나머지는 작게 받는다
+const bigBody = express.json({ limit: '70mb' });
+const smallBody = express.json({ limit: '8mb' });
+app.use((req, res, next) => (/^\/api\/(files\/parse|reviews|debates|chats|ideations|export)(\/|$)/.test(req.path) ? bigBody : smallBody)(req, res, next));
 
 const wrap = (fn) => (req, res) =>
   Promise.resolve(fn(req, res)).catch((err) => res.status(400).json({ error: err.message }));
@@ -390,10 +435,17 @@ app.get('/api/history/:id', wrap(async (req, res) => {
 
 // 링크 공유 (나만 / 링크가 있는 모든 사용자)
 app.get('/api/shares/:id', wrap(async (req, res) => res.json(await shareStatus(req.params.id))));
-app.put('/api/shares/:id', wrap(async (req, res) => res.json(await setShare(req.params.id, req.body?.access, req.body?.snapshot))));
+app.put('/api/shares/:id', wrap(async (req, res) => res.json(await setShare(req.params.id, req.body?.access, req.body?.snapshot, req.body?.expiresInDays))));
 // 링크를 받은 사람이 남긴 의견 보기·지우기
 app.get('/api/shares/:id/comments', wrap(async (req, res) => res.json(await shareComments(req.params.id))));
 app.delete('/api/shares/:id/comments/:cid', wrap(async (req, res) => res.json(await deleteShareComment(req.params.id, req.params.cid))));
+
+// 요청 본문 오류(너무 큼, JSON 형식 틀림 등): 내부 오류 화면(스택)을 내보내지 않고 짧은 문구만 돌려준다
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  const tooLarge = err?.type === 'entity.too.large';
+  res.status(tooLarge ? 413 : err?.status && err.status < 500 ? err.status : 500).json({ error: tooLarge ? '보내는 내용이 너무 큽니다.' : '요청을 처리하지 못했습니다.' });
+});
 
 // 빌드된 화면 제공 (개발 중에는 Vite가 대신 띄운다)
 const dist = fileURLToPath(new URL('../../web/dist', import.meta.url));
@@ -449,5 +501,5 @@ export function shutdown() {
 // node src/index.mjs 로 직접 실행했을 때
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = await startServer(Number(process.env.PORT ?? 8787));
-  console.log(`Grusoop server: http://127.0.0.1:${port}`);
+  console.log(`Grusoop server: http://127.0.0.1:${port}/${apiToken ? `?t=${apiToken}` : ''}`);
 }

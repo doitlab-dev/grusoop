@@ -1,6 +1,6 @@
 // 화면 전체가 함께 쓰는 상태: 앱 설정(메인 AI), 감지된 AI, 관점 목록, 모델 목록 캐시, 지난 기록, 화면 주소(#/...)
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, type Agent, type AppSettings, type HistoryEntry, type Model, type Notice, type Persona, type Role } from './api';
+import { api, withToken, type Agent, type AppSettings, type HistoryEntry, type Model, type Notice, type Persona, type Role } from './api';
 import { desktop } from './desktop';
 import { readPref } from './prefs';
 
@@ -86,7 +86,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
     let unseen = 0;
-    const source = new EventSource('/api/notices');
+    const source = new EventSource(withToken('/api/notices'));
     source.onmessage = (msg) => {
       const n = JSON.parse(msg.data) as Notice;
       const [section, id] = routeRef.current;

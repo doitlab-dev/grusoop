@@ -16,7 +16,12 @@ export interface ShareSnapshot {
 // 공유 보기 화면이 받는 내용
 export interface SharedRecord extends ShareSnapshot {
   updatedAt: string;
+  // 링크 유지 기간이 끝나는 때 (없으면 닫을 때까지 열려 있다)
+  expiresAt?: string | null;
 }
+
+// 링크 유지 기간(일). null이면 닫을 때까지 계속
+export type ShareExpiryDays = 7 | 30 | 90 | null;
 
 // 링크를 받은 사람이 남긴 의견 (about: 어디에 대한 의견인지, 없으면 전체)
 export interface ShareComment {
@@ -32,4 +37,5 @@ export interface ShareStatus {
   access: ShareAccess;
   link: string | null;
   updatedAt: string | null;
+  expiresAt?: string | null;
 }

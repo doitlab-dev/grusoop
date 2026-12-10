@@ -1,6 +1,33 @@
 // 로컬 서버(app/server)와 주고받는 데이터 형태와 호출 함수
 import { desktop } from './desktop';
-import type { ShareAccess, ShareComment, ShareSnapshot, ShareStatus } from './share-types';
+import type { ShareAccess, ShareComment, ShareExpiryDays, ShareSnapshot, ShareStatus } from './share-types';
+
+// 로컬 API 토큰: 앱(또는 터미널로 띄운 서버)이 화면 주소에 ?t=<토큰>으로 넘긴다.
+// 처음 읽을 때 이 탭에 기억해 두고 주소창에서는 지운다. 모든 /api 요청에 붙인다.
+const TOKEN_KEY = 'grusoop.apiToken';
+const apiToken = (() => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get('t');
+    if (fromUrl) {
+      sessionStorage.setItem(TOKEN_KEY, fromUrl);
+      params.delete('t');
+      const rest = params.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
+      return fromUrl;
+    }
+    return sessionStorage.getItem(TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+})();
+
+// EventSource·이미지처럼 헤더를 붙일 수 없는 주소에는 ?t=로 붙인다
+export function withToken(path: string) {
+  if (!apiToken) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}t=${encodeURIComponent(apiToken)}`;
+}
+const tokenHeader: Record<string, string> = apiToken ? { 'X-Grusoop-Token': apiToken } : {};
 
 export type AgentStatus = 'ready' | 'untested' | 'login' | 'error' | 'blocked' | 'not-installed';
 
@@ -444,7 +471,7 @@ export interface Decision {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: { 'Content-Type': 'application/json', ...tokenHeader, ...init?.headers },
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error ?? `요청 실패 (${res.status})`);
@@ -494,8 +521,9 @@ export const api = {
     request<{ status?: DecisionStatus; memo?: string; updatedAt: string }>(`/api/decisions/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   shareStatus: (id: string) => request<ShareStatus>(`/api/shares/${id}`),
   // 링크를 열 때(link)는 지금까지의 내용을 함께 올린다. 나만(private)으로 바꾸면 공유 서버의 내용이 지워진다.
-  setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot) =>
-    request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot }) }),
+  // expiresInDays: 링크 유지 기간을 바꿀 때만 준다 (주지 않으면 지금 기간 그대로)
+  setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot, expiresInDays?: ShareExpiryDays) =>
+    request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot, expiresInDays }) }),
   // 링크를 받은 사람이 남긴 의견
   shareComments: (id: string) => request<ShareComment[]>(`/api/shares/${id}/comments`),
   deleteShareComment: (id: string, commentId: string) => request<ShareComment[]>(`/api/shares/${id}/comments/${commentId}`, { method: 'DELETE' }),
@@ -533,7 +561,7 @@ export const api = {
   settings: () => request<AppSettings>('/api/settings'),
   saveSettings: (patch: Partial<AppSettings>) => request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   startChat: (body: { seat: Seat; text?: string; images?: ImageUpload[]; workspace?: string; mode?: AgentView }) => post<{ id: string }>('/api/chats', body),
-  openTerm: (id: string, seat: Seat, cols: number, rows: number) => post<{ termId: string; command: string }>(`/api/chats/${id}/term`, { seat, cols, rows }),
+  openTerm: (id: string, seat: Seat, cols: number, rows: number) => post<{ termId: string; command: string; sandboxed?: boolean }>(`/api/chats/${id}/term`, { seat, cols, rows }),
   chatTerm: (id: string) => request<{ term: { termId: string; command: string } | null }>(`/api/chats/${id}/term`),
   termInput: (termId: string, data: string) => post(`/api/terms/${termId}/input`, { data }),
   termResize: (termId: string, cols: number, rows: number) => post(`/api/terms/${termId}/resize`, { cols, rows }),
@@ -609,7 +637,7 @@ export function saveBlob(blob: Blob, fileName: string) {
 async function downloadFrom(path: string, body: unknown, fileName: string) {
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...tokenHeader },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error('DOCX를 만들지 못했습니다.');
@@ -641,7 +669,7 @@ export function downloadReviewCsv(reviewers: Seat[], items: ReviewItem[], fileNa
   saveBlob(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }), fileName);
 }
 
-export const imageUrl = (sessionId: string, img: ImageRef) => `/api/images/${sessionId}/${img.file}`;
+export const imageUrl = (sessionId: string, img: ImageRef) => withToken(`/api/images/${sessionId}/${img.file}`);
 
 export const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp';
 export const isImageFile = (f: File) => /\.(png|jpe?g|gif|webp)$/i.test(f.name);
@@ -662,7 +690,7 @@ export function readFileBase64(file: File): Promise<string> {
 // 서버가 보내는 진행 이벤트를 받는다. 연결이 끊긴 세션이면 onMissing을 부른다.
 // 보던 중에 앱(서버)이 꺼지면, 다시 켜질 때까지 기다렸다가 화면을 새로 불러온다.
 export function subscribe<E>(path: string, onEvent: (e: E) => void, onMissing: () => void) {
-  const source = new EventSource(path);
+  const source = new EventSource(withToken(path));
   // 연결이 한 번이라도 열렸으면 세션은 있는 것 (이벤트가 아직 없어도). 열리지도 못했으면(404 등) 없는 세션
   let opened = false;
   let retry: ReturnType<typeof setInterval> | undefined;
@@ -681,12 +709,16 @@ export function subscribe<E>(path: string, onEvent: (e: E) => void, onMissing: (
     }
     if (retry) return;
     retry = setInterval(() => {
-      fetch(path.replace(/\/stream$/, ''))
+      fetch(path.replace(/\/stream$/, ''), { headers: tokenHeader })
         .then((res) => {
           if (res.ok) window.location.reload();
           else if (res.status === 404) {
             clearInterval(retry);
             onMissing();
+          } else if (res.status === 401) {
+            // 서버가 다시 켜지며 접속 토큰이 바뀌었다 (브라우저로 열어 둔 창). 계속 두드리지 않고 다시 여는 법을 알린다.
+            clearInterval(retry);
+            window.alert('그루숲이 다시 시작되어 이 창의 연결이 끊겼습니다. 앱에서 열거나, 새로 안내된 주소로 다시 열어 주세요.');
           }
         })
         .catch(() => {});

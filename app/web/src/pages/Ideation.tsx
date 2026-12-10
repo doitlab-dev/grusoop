@@ -9,7 +9,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Grid } from '@astryxdesign/core/Grid';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Spinner } from '@astryxdesign/core/Spinner';
-import { Markdown } from '@astryxdesign/core/Markdown';
+import { SafeMarkdown as Markdown } from '../components/SafeMarkdown';
 import { ArrowUpIcon, StopIcon } from '@heroicons/react/24/outline';
 import { CheckCircleIcon } from '@heroicons/react/24/solid';
 import { api, DEBATE_DRAFT_KEY, seatTag, subscribe, type Agent, type Idea, type IdeationInfo, type IdeationMessage, type Preset, type Seat } from '../api';

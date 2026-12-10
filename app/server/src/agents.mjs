@@ -517,7 +517,7 @@ export async function setAgentAllowed(agentId, on) {
   if (on) allowed.add(agentId);
   else allowed.delete(agentId);
   await mkdir(path.dirname(ALLOW_FILE), { recursive: true });
-  await writeFile(ALLOW_FILE, JSON.stringify([...allowed], null, 2));
+  await writeFile(ALLOW_FILE, JSON.stringify([...allowed], null, 2), { mode: 0o600 });
 }
 
 // 연결 테스트 결과는 파일에 남겨 앱을 다시 켜도 유지한다
@@ -529,7 +529,7 @@ function recordTest(agentId, result) {
   if (result) testResults.set(agentId, result);
   else testResults.delete(agentId);
   mkdir(path.dirname(TESTS_FILE), { recursive: true })
-    .then(() => writeFile(TESTS_FILE, JSON.stringify(Object.fromEntries(testResults), null, 2)))
+    .then(() => writeFile(TESTS_FILE, JSON.stringify(Object.fromEntries(testResults), null, 2), { mode: 0o600 }))
     .catch(() => {});
 }
 
@@ -608,6 +608,11 @@ export function canWrite(agentId) {
 // 파일 수정은 작업 폴더 안으로 제한하는 옵션을 붙인다. 그 밖의 명령 실행은 CLI가 사용자에게 묻는다.
 // 나머지 AI는 실행 파일만 연다(그 CLI의 기본 권한 설정을 따른다).
 // resume: 이어 갈 세션 id · newSession: 새 세션에 쓸 id(Claude만) · continueLast: 이 폴더의 마지막 세션 이어 가기
+// 터미널에서 그루숲이 권한을 제한해 여는 AI (Claude: 편집만 자동 승인, Codex: 작업 폴더 쓰기 샌드박스). 나머지는 CLI 기본 설정 그대로다.
+export function terminalSandboxed(agentId) {
+  return agentId === 'claude' || agentId === 'codex';
+}
+
 export async function terminalCommand(agentId, { model, resume, newSession, continueLast } = {}) {
   model = checkArg(model, '모델 이름');
   resume = checkSession(resume);
@@ -836,7 +841,7 @@ function recordUsage(agentId, { ok, ms, limited = false, error, tokens = null })
   clearTimeout(usageTimer);
   usageTimer = setTimeout(() => {
     mkdir(path.dirname(USAGE_FILE), { recursive: true })
-      .then(() => writeFile(USAGE_FILE, JSON.stringify(usage, null, 2)))
+      .then(() => writeFile(USAGE_FILE, JSON.stringify(usage, null, 2), { mode: 0o600 }))
       .catch(() => {});
   }, 500);
 }

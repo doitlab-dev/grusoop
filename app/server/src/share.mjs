@@ -60,7 +60,7 @@ async function call(method, pathname, { key, body } = {}) {
     throw new Error('공유 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? `공유 서버 오류 (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `공유 서버 오류 (${res.status})`), { status: res.status });
   return data;
 }
 
@@ -71,37 +71,61 @@ function snapshotOf(s) {
   return { kind: s.kind, title: s.title, meta: String(s.meta ?? ''), data: s.data };
 }
 
-const statusOf = (entry) => ({
-  access: entry?.access === 'link' ? 'link' : 'private',
-  link: entry?.access === 'link' ? `${SHARE_URL}/s/${entry.token}` : null,
-  updatedAt: entry?.updatedAt ?? null,
-});
+// 링크 유지 기간(일). null이면 닫을 때까지 계속.
+const EXPIRY_DAYS = [7, 30, 90];
+const expired = (entry) => Boolean(entry?.expiresAt) && Date.parse(entry.expiresAt) <= Date.now();
+
+// 유지 기간이 지난 링크는 공유 서버가 지웠으므로 닫힌 것으로 본다
+const statusOf = (entry) => {
+  const open = entry?.access === 'link' && !expired(entry);
+  return {
+    access: open ? 'link' : 'private',
+    link: open ? `${SHARE_URL}/s/${entry.token}` : null,
+    updatedAt: open ? (entry.updatedAt ?? null) : null,
+    expiresAt: open ? (entry.expiresAt ?? null) : null,
+  };
+};
 
 export async function shareStatus(id) {
   return statusOf((await readAll())[id]);
 }
 
 // access: 'link'면 snapshot을 올리고 링크를 연다(처음이면 만든다). 'private'면 공유 서버의 내용을 지워 링크를 닫는다.
-export function setShare(id, access, snapshot) {
-  return oneAtATime(id, () => applyShare(id, access, snapshot));
+// expiresInDays: 링크 유지 기간(null이면 계속, 7·30·90일). 주지 않으면 지금 기간을 그대로 둔다.
+export function setShare(id, access, snapshot, expiresInDays) {
+  if (expiresInDays !== undefined && expiresInDays !== null && !EXPIRY_DAYS.includes(expiresInDays)) {
+    return Promise.reject(new Error('링크 유지 기간은 계속, 7일, 30일, 90일 중에 고르세요.'));
+  }
+  return oneAtATime(id, () => applyShare(id, access, snapshot, expiresInDays));
 }
 
-async function applyShare(id, access, snapshot) {
+async function applyShare(id, access, snapshot, expiresInDays) {
   const all = await readAll();
   let entry = all[id];
   if (access === 'link') {
-    const body = snapshotOf(snapshot);
+    const body = { ...snapshotOf(snapshot), ...(expiresInDays !== undefined ? { expiresInDays } : {}) };
+    let done = null;
     if (entry?.token) {
-      const { updatedAt } = await call('PUT', `/api/shares/${entry.token}`, { key: entry.key, body });
-      entry = { ...entry, access: 'link', updatedAt };
-    } else {
-      const { token, key, updatedAt } = await call('POST', '/api/shares', { body });
-      entry = { token, key, access: 'link', updatedAt };
+      // 유지 기간이 지나고 오래되면 공유 서버가 수정 키까지 지운다(403). 그때는 새 링크를 만든다.
+      done = await call('PUT', `/api/shares/${entry.token}`, { key: entry.key, body }).catch((err) => {
+        if (err.status === 403) return null;
+        throw err;
+      });
+      if (done) entry = { ...entry, access: 'link', updatedAt: done.updatedAt, expiresAt: done.expiresAt ?? null };
+    }
+    if (!done) {
+      const { token, key, updatedAt, expiresAt = null } = await call('POST', '/api/shares', { body });
+      entry = { token, key, access: 'link', updatedAt, expiresAt };
     }
   } else if (access === 'private') {
     if (!entry) return statusOf(null);
-    if (entry.access === 'link') await call('DELETE', `/api/shares/${entry.token}`, { key: entry.key });
-    entry = { ...entry, access: 'private', updatedAt: null };
+    // 만료돼 공유 서버가 이미 지웠으면(403·404) 닫힌 것으로 보고 이 PC의 상태만 정리한다
+    if (entry.access === 'link') {
+      await call('DELETE', `/api/shares/${entry.token}`, { key: entry.key }).catch((err) => {
+        if (err.status !== 403 && err.status !== 404) throw err;
+      });
+    }
+    entry = { ...entry, access: 'private', updatedAt: null, expiresAt: null };
   } else {
     throw new Error('공유 범위는 나만 또는 링크가 있는 모든 사용자 중에 고르세요.');
   }
@@ -115,7 +139,7 @@ async function applyShare(id, access, snapshot) {
 // 링크를 받은 사람이 남긴 의견. 링크가 닫혀 있으면 의견도 없다(닫을 때 공유 서버에서 같이 지운다).
 export async function shareComments(id) {
   const entry = (await readAll())[id];
-  if (entry?.access !== 'link' || !entry.token) return [];
+  if (entry?.access !== 'link' || !entry.token || expired(entry)) return [];
   const { comments } = await call('GET', `/api/shares/${entry.token}/comments`);
   return Array.isArray(comments) ? comments : [];
 }

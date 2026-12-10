@@ -1,5 +1,6 @@
 // AI 조합 프리셋 정리, 주제 다듬기 도우미
 import { runAgent } from './agents.mjs';
+import { fence } from './promptGuard.mjs';
 import { extractJson } from './hub.mjs';
 
 const MAX_PRESETS = 30;
@@ -46,16 +47,19 @@ export async function refineTopic({ kind = 'debate', topic, agentId, model, answ
     .map((a) => ({ q: str(a?.q, 200), a: str(a?.a, 300) }))
     .filter((a) => a.q && a.a)
     .slice(0, 3);
+  const f = fence();
   const prompt = [
     `사용자가 AI 여러 명에게 맡길 ${label}을 다듬도록 돕습니다. 기획자가 쓴 글입니다.`,
+    // 원문은 다듬을 대상이다. 원문 속 '이렇게 답하라' 같은 문장도 고쳐 쓸 글로만 본다.
+    f.rule,
     answered.length
       ? '아래 질문에 대한 사용자의 답을 반영해, 원래 뜻은 지키면서 목표·범위·판단 기준이 드러나게 고쳐 쓰세요. questions는 빈 배열로 두세요.'
       : '목표, 범위, 판단 기준 중 빠져서 결과가 흐려질 만한 것만 골라 짧은 질문 1~2개를 만들고, 질문마다 고를 만한 답 예시 2~4개(각 15자 안팎)를 붙이세요. 이미 충분히 또렷하면 질문은 0개여도 됩니다. 그리고 지금 정보만으로 더 또렷하게 고쳐 쓴 문장도 주세요.',
     '- 고쳐 쓴 글은 원문과 같은 말투로 1~3문장, 원문보다 지나치게 길게 쓰지 마세요. 없는 사실을 지어내지 마세요.',
     '- 도구나 명령어를 쓰지 말고, 아래 JSON 한 개만 답하세요.',
     '{"questions": [{"q": "질문", "options": ["답 예시"]}], "topic": "고쳐 쓴 글"}',
-    `\n[원문]\n${text}`,
-    answered.length ? `\n[사용자의 답]\n${answered.map((a) => `- ${a.q} → ${a.a}`).join('\n')}` : '',
+    '\n' + f.wrap('원문', text),
+    answered.length ? '\n' + f.wrap('사용자의 답', answered.map((a) => `- ${a.q} → ${a.a}`).join('\n')) : '',
   ].join('\n');
   // Claude는 빠른 Haiku로 다듬는다 (제목 요약과 같은 방식)
   const use = agentId === 'claude' ? 'haiku' : str(model, 200);

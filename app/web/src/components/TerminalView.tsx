@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { ReactNode } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
-import { api, modelLabel, type Seat } from '../api';
+import { api, modelLabel, withToken, type Seat } from '../api';
 
 type State = { kind: 'starting' } | { kind: 'running' } | { kind: 'exited'; code: number; idle?: boolean } | { kind: 'error'; message: string };
 
@@ -52,7 +52,7 @@ export function TerminalView({
   const activityRef = useRef(onActivity);
   activityRef.current = onActivity;
   const [restart, setRestart] = useState(0); // 늘리면 지금 터미널을 끝내고 새로 연다
-  const [info, setInfo] = useState<{ termId: string; command: string } | null>(null);
+  const [info, setInfo] = useState<{ termId: string; command: string; sandboxed?: boolean } | null>(null);
   const [state, setState] = useState<State>({ kind: 'starting' });
 
   useEffect(() => {
@@ -93,7 +93,7 @@ export function TerminalView({
         setInfo(t);
         setState({ kind: 'running' });
         if (existing) api.termResize(t.termId, xterm.cols, xterm.rows).catch(() => {});
-        source = new EventSource(`/api/terms/${t.termId}/stream`);
+        source = new EventSource(withToken(`/api/terms/${t.termId}/stream`));
         source.onmessage = (msg) => {
           const e = JSON.parse(msg.data) as { type: 'data'; data: string } | { type: 'exit'; code: number; idle?: boolean };
           if (e.type === 'data') {
@@ -132,6 +132,8 @@ export function TerminalView({
   }, [chatId, restart]);
 
   const running = state.kind === 'running' || state.kind === 'starting';
+  // 그루숲이 권한을 제한해 여는 AI는 Claude·Codex뿐이다. 다시 붙은 터미널은 실행 명령으로 판단한다.
+  const sandboxed = info ? (info.sandboxed ?? /^(claude|codex)(\s|$)/.test(info.command)) : ['claude', 'codex'].includes(seat.agentId);
   const stateText =
     state.kind === 'running'
       ? '실행 중'
@@ -146,6 +148,7 @@ export function TerminalView({
   return (
     <div className="ws-term">
       {state.kind === 'error' && <Banner status="error" title="터미널을 열지 못했습니다" description={state.message} />}
+      {!sandboxed && <Banner status="warning" title="이 AI는 그루숲이 권한을 제한하지 않은 기본 설정으로 실행됩니다. 작업 폴더 밖 파일도 바꿀 수 있습니다." />}
       <div ref={box} className="app-terminal" />
       <div className="ws-status">
         <span className={`ws-dot ${state.kind}`} aria-hidden="true" />

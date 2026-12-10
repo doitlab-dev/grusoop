@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { broadcast, createSession, emit, extractJson, revive } from './hub.mjs';
+import { fence } from './promptGuard.mjs';
 import { dropLive, getHistory, loadLive, saveHistory, saveLive, seatAgents } from './store.mjs';
 
 const ideations = new Map();
@@ -304,11 +305,12 @@ export async function wrapIdeation(s) {
 }
 
 function wrapPrompt(s) {
+  const f = fence();
   return [
     '아래는 여러 AI와 사용자가 가볍게 아이디어를 주고받은 대화입니다. 지금까지 나온 아이디어를 짧게 모아 주세요.',
+    f.rule,
     `\n주제: ${s.topic}`,
-    '\n[대화]',
-    transcript(s, 80),
+    '\n' + f.wrap('대화', transcript(s, 80)),
     '\n- 대화에 실제로 나온 아이디어만 고르세요. 새로 지어내지 마세요. 비슷한 건 하나로 합치세요.',
     '- 사용자가 좋다고 한 것, 사용자가 고른 방향에 맞는 것을 앞에 두세요.',
     '- 3~8개. 이름은 짧게, 설명은 한 문장.',

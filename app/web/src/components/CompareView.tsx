@@ -7,7 +7,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { Grid } from '@astryxdesign/core/Grid';
-import { Markdown } from '@astryxdesign/core/Markdown';
+import { SafeMarkdown as Markdown } from './SafeMarkdown';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type { Seat } from '../api';
 import { modelLabel } from '../api';

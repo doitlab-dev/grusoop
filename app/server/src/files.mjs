@@ -19,8 +19,58 @@ function byNumber(a, b) {
   return Number(a.match(/(\d+)\.xml$/)?.[1] ?? 0) - Number(b.match(/(\d+)\.xml$/)?.[1] ?? 0);
 }
 
-export async function extractText(name, buffer) {
-  const ext = name.toLowerCase().split('.').pop();
+// 압축 문서(DOCX·PPTX·XLSX·HWPX)를 풀기 전에 풀린 크기와 파일 수를 본다.
+// 작은 파일이 풀면서 수 GB로 커지는 문서(압축 폭탄)로 앱이 멈추지 않게 한다.
+const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 5000;
+const PARSE_TIMEOUT_MS = 60_000;
+
+async function checkZip(buffer) {
+  let zip;
+  try {
+    zip = await JSZip.loadAsync(buffer);
+  } catch {
+    throw new Error('문서 파일이 손상됐거나 형식이 올바르지 않습니다.');
+  }
+  const entries = Object.values(zip.files);
+  if (entries.length > MAX_ZIP_ENTRIES) throw new Error('문서 안의 파일이 너무 많아 읽지 않았습니다.');
+  const tooBig = () => new Error('문서를 풀면 너무 커져서(200MB 넘음) 읽지 않았습니다.');
+  // 헤더에 적힌 크기로 먼저 거르고(빠름), 헤더는 위조할 수 있으니 실제로 풀면서 나온 바이트도 센다.
+  // 조각 단위로 풀고 바로 버려서, 한도를 넘는 순간 멈추고 메모리에 쌓지 않는다.
+  const declared = entries.reduce((n, f) => n + (f._data?.uncompressedSize ?? 0), 0);
+  if (declared > MAX_UNZIPPED_BYTES) throw tooBig();
+  let total = 0;
+  for (const f of entries) {
+    if (f.dir) continue;
+    await new Promise((resolve, reject) => {
+      const stream = f.nodeStream('nodebuffer');
+      stream.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > MAX_UNZIPPED_BYTES) {
+          stream.pause();
+          reject(tooBig());
+        }
+      });
+      stream.on('end', resolve);
+      stream.on('error', () => reject(new Error('문서 파일이 손상됐거나 형식이 올바르지 않습니다.')));
+    });
+  }
+  return zip;
+}
+
+// 문서 하나를 읽는 데 1분이 넘으면 멈춘 것으로 보고 오류로 끝낸다
+export function extractText(name, buffer) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('문서를 읽는 데 너무 오래 걸려 멈췄습니다. 더 작은 문서로 나눠 올려 주세요.')), PARSE_TIMEOUT_MS);
+  });
+  return Promise.race([readText(name, buffer), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function readText(name, buffer) {
+  const ext = String(name ?? '').toLowerCase().split('.').pop();
+  // 압축 문서는 한 번만 열어 검사하고, 그 zip을 그대로 읽는다
+  const checked = ['docx', 'pptx', 'xlsx', 'hwpx'].includes(ext) ? await checkZip(buffer) : null;
   switch (ext) {
     case 'md':
     case 'txt':
@@ -31,13 +81,13 @@ export async function extractText(name, buffer) {
       // Chrome(Skia)이 만든 PDF는 한글 글꼴의 띄어쓰기를 U+0001로 적어 두는 경우가 있다. 글자로 쓰이지 않는 제어 문자는 띄어쓰기로 바꾼다
       return (await pdfParse(buffer)).text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
     case 'pptx': {
-      const zip = await JSZip.loadAsync(buffer);
+      const zip = checked;
       const slides = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f)).sort(byNumber);
       const parts = await Promise.all(slides.map(async (f, i) => `## 슬라이드 ${i + 1}\n${xmlText(await zip.file(f).async('string'), 'a:t')}`));
       return parts.join('\n\n');
     }
     case 'xlsx': {
-      const zip = await JSZip.loadAsync(buffer);
+      const zip = checked;
       const shared = zip.file('xl/sharedStrings.xml');
       const strings = shared ? [...(await shared.async('string')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => xmlText(m[1], 't')) : [];
       const sheets = Object.keys(zip.files).filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f)).sort(byNumber);
@@ -59,7 +109,7 @@ export async function extractText(name, buffer) {
       return out.join('\n\n');
     }
     case 'hwpx': {
-      const zip = await JSZip.loadAsync(buffer);
+      const zip = checked;
       const sections = Object.keys(zip.files).filter((f) => /^Contents\/section\d+\.xml$/.test(f)).sort(byNumber);
       const parts = await Promise.all(sections.map(async (f) => xmlText(await zip.file(f).async('string'), 'hp:t')));
       return parts.join('\n\n');

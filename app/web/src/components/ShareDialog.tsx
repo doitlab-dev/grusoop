@@ -8,9 +8,10 @@ import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Divider } from '@astryxdesign/core/Divider';
 import { Spinner } from '@astryxdesign/core/Spinner';
+import { Selector } from '@astryxdesign/core/Selector';
 import { LinkIcon, LockClosedIcon } from '@heroicons/react/24/outline';
 import { api } from '../api';
-import type { ShareAccess, ShareComment, ShareKind, ShareStatus } from '../share-types';
+import type { ShareAccess, ShareComment, ShareExpiryDays, ShareKind, ShareStatus } from '../share-types';
 import { CommentList } from './ShareComments';
 
 export interface ShareSource {
@@ -22,6 +23,21 @@ export interface ShareSource {
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// 링크를 열면 공유 서버에 올라가는 내용 (켜기 전에 알 수 있게)
+const INCLUDED: Record<ShareKind, string> = {
+  debate: '토론 주제, 모든 발언 전문, 결론',
+  review: '검토한 문서 전문, 리뷰 의견, 수정본',
+};
+
+const EXPIRY_OPTIONS = [
+  { value: 'none', label: '계속 (닫을 때까지)' },
+  { value: '7', label: '7일' },
+  { value: '30', label: '30일' },
+  { value: '90', label: '90일' },
+];
+
+const untilText = (iso: string) => `${new Date(iso).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}까지 열려 있습니다`;
 
 export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean; onOpenChange: (open: boolean) => void; source: ShareSource }) {
   const [status, setStatus] = useState<ShareStatus | null>(null);
@@ -61,7 +77,7 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
       .catch((e) => {
         if (gone) return;
         setError(errorText(e));
-        setStatus({ access: 'private', link: null, updatedAt: null });
+        setStatus({ access: 'private', link: null, updatedAt: null, expiresAt: null });
       });
     return () => {
       gone = true;
@@ -79,6 +95,23 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
       // 링크를 닫으면 남긴 의견도 공유 서버에서 지워진다
       if (next.access !== 'link') setComments(null);
       else api.shareComments(source.localId).then(setComments).catch(() => setComments([]));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // 유지 기간을 바꾸면 그 기간으로 다시 올린다 (오늘부터 셈)
+  async function changeExpiry(value: string) {
+    // 지금 만료일 항목('custom')을 다시 고른 것은 바꾸지 않는다 (그대로 보내면 NaN → null이 되어 무기한으로 바뀐다)
+    if (value === 'custom') return;
+    const days = value === 'none' ? null : Number(value);
+    if (days !== null && !Number.isFinite(days)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setStatus(await api.setShare(source.localId, 'link', snapshot, days as ShareExpiryDays));
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -116,10 +149,24 @@ export function ShareDialog({ isOpen, onOpenChange, source }: { isOpen: boolean;
             <RadioListItem value="private" label="나만" description="이 PC의 Grusoop에서만 볼 수 있습니다." />
             <RadioListItem value="link" label="링크가 있는 모든 사용자" description="링크가 있는 사람은 로그인 없이 볼 수 있지만 편집할 수는 없습니다." />
           </RadioList>
+          <Text type="supporting" color="secondary">
+            링크를 열면 공유 서버에 올라가는 내용: {INCLUDED[source.kind]}. 개인정보나 외부 고객 자료가 들어 있지 않은지 확인하세요.
+          </Text>
           {open && (
-            <Text type="supporting" color="secondary">
-              공유한 뒤에 바뀐 내용은 이 창을 다시 열면 링크에 반영됩니다. 개인정보나 외부 고객 자료가 들어 있지 않은지 확인하세요.
-            </Text>
+            <HStack gap={3} align="end" wrap="wrap">
+              <Selector
+                label="링크 유지 기간"
+                size="sm"
+                width={200}
+                value={status.expiresAt ? 'custom' : 'none'}
+                onChange={changeExpiry}
+                isDisabled={busy}
+                options={status.expiresAt ? [{ value: 'custom', label: untilText(status.expiresAt).replace(' 열려 있습니다', '') }, ...EXPIRY_OPTIONS] : EXPIRY_OPTIONS}
+              />
+              <Text type="supporting" color="secondary">
+                {status.expiresAt ? `${untilText(status.expiresAt)}. 지나면 링크와 의견이 지워집니다.` : '닫기 전까지 계속 열려 있습니다.'} 공유한 뒤에 바뀐 내용은 이 창을 다시 열면 반영됩니다.
+              </Text>
+            </HStack>
           )}
           {error && <Banner status="error" title="공유 설정을 바꾸지 못했습니다" description={error} />}
           {open && (comments?.length || commentError) ? (

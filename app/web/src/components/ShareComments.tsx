@@ -36,6 +36,7 @@ export function CommentList({ comments, onDelete }: { comments: ShareComment[]; 
               <IconButton label="의견 지우기" variant="ghost" size="sm" icon={<TrashIcon width={14} height={14} />} onClick={() => onDelete(c)} />
             )}
           </HStack>
+          {/* 익명 의견이라 링크는 누를 수 없는 글자로만 보여 준다 (자동 링크로 바꾸지 않는다) */}
           <Text style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.text}</Text>
         </div>
       ))}

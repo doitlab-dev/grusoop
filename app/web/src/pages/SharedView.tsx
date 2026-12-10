@@ -117,6 +117,7 @@ export function SharedView({ token }: { token: string | null }) {
 
   const d = shared.data;
   const updated = new Date(shared.updatedAt).toLocaleString('ko-KR');
+  const until = shared.expiresAt ? ` · ${new Date(shared.expiresAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })}까지 열림` : '';
   const result = shared.kind === 'debate' ? '토론 결론' : d.revised ? '리뷰 수정본' : '리뷰 의견';
 
   return (
@@ -125,7 +126,7 @@ export function SharedView({ token }: { token: string | null }) {
         <HStack gap={2} align="center" wrap="wrap">
           <Token label={shared.kind === 'debate' ? '토론' : '리뷰'} size="sm" />
           <Text type="supporting" color="secondary">
-            {shared.meta} · {updated} 공유 · 읽기 전용
+            {shared.meta} · {updated} 공유{until}
           </Text>
         </HStack>
         <ShareErrorBoundary>

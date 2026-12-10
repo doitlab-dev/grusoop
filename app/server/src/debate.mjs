@@ -2,6 +2,7 @@
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
+import { fence } from './promptGuard.mjs';
 import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
 
 const debates = new Map();
@@ -311,6 +312,13 @@ function previousConclusion(session) {
     .join('\n');
 }
 
+// 첨부 문서·URL로 가져온 참고자료는 데이터 칸에 넣는다 (자료 안의 지시를 따르지 않게)
+function contextBlock(session) {
+  if (!session.context) return [];
+  const f = fence();
+  return [f.rule, '\n' + f.wrap('참고자료', session.context.slice(0, 20000))];
+}
+
 // ask: 사회자 진행 방식에서 사회자가 이 참가자에게 던진 질문
 function turnPrompt(session, p, round, question, ask = null) {
   if (question) return replyPrompt(session, p, question);
@@ -318,7 +326,7 @@ function turnPrompt(session, p, round, question, ask = null) {
     `당신은 다음 주제로 열린 토론의 참가자 "${p.label}"입니다.`,
     `주제: ${session.topic}`,
     seatGuide(p),
-    session.context ? `\n[참고자료]\n${session.context.slice(0, 20000)}` : '',
+    ...contextBlock(session),
     `\n[지금까지의 토론]\n${transcriptText(session)}`,
     previousConclusion(session),
     `\n지금은 라운드 ${round}/${session.rounds}입니다.`,
@@ -346,7 +354,7 @@ function replyPrompt(session, p, question) {
     `당신은 다음 주제로 열린 토론의 참가자 "${p.label}"입니다.`,
     `주제: ${session.topic}`,
     seatGuide(p),
-    session.context ? `\n[참고자료]\n${session.context.slice(0, 20000)}` : '',
+    ...contextBlock(session),
     `\n[지금까지의 토론]\n${transcriptText(session)}`,
     `\n사용자가 당신에게 직접 질문했습니다: "${question}"`,
     session.transcript.some((t) => t.speaker === p.key)
@@ -364,10 +372,12 @@ function replyPrompt(session, p, question) {
 
 function summaryPrompt(session) {
   const names = session.participants.map(speakerName);
+  const f = fence();
   return [
     `당신은 다음 토론의 사회자입니다. 주제: ${session.topic}`,
+    f.rule,
     `참가자: ${names.join(', ')}`,
-    `\n[토론 전체]\n${transcriptText(session)}`,
+    `\n${f.wrap('토론 전체', transcriptText(session))}`,
     previousConclusion(session),
     session.conclusions?.length ? '이어진 토론까지 반영해 다시 정리하세요. 앞선 결론에서 무엇이 바뀌었는지 rationale에 밝히세요.' : '',
     '\n토론을 정리해 아래 JSON 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
@@ -420,10 +430,12 @@ function spoke(session, p, round) {
 // 사회자 진행 방식: 지난 라운드를 정리하고 다음 라운드에 누가 무엇에 답할지 정한다
 function planPrompt(session, round) {
   const names = active(session).map(speakerName);
+  const f = fence();
   return [
     `당신은 다음 토론의 사회자입니다. 주제: ${session.topic}`,
+    f.rule,
     `참가자: ${names.join(', ')}`,
-    `\n[지금까지의 토론]\n${transcriptText(session)}`,
+    `\n${f.wrap('지금까지의 토론', transcriptText(session))}`,
     `\n라운드 ${round - 1}이 끝났습니다. 남은 라운드는 최대 ${session.rounds - round + 1}개입니다.`,
     '쟁점을 정리하고, 다음 라운드에서 토론을 앞으로 나아가게 할 질문을 참가자에게 던지세요.',
     '이미 충분히 합의되어 더 논의할 쟁점이 없으면 consensus를 true로 하세요.',
@@ -545,11 +557,13 @@ export async function draftsFromDebate(id, writers = []) {
   const seats = writers.filter((w) => w?.agentId).slice(0, 3);
   if (!seats.length) seats.push(d.moderator ?? live?.moderator ?? d.participants[0]);
   const session = { topic: d.topic, participants: d.participants, transcript: d.transcript ?? [] };
+  const f = fence();
   const prompt = [
     '당신은 기획자입니다. 아래 토론 결과를 바탕으로 팀이 검토할 기획 문서 초안을 마크다운으로 쓰세요.',
+    f.rule,
     `주제: ${d.topic}`,
-    `\n[사회자 정리]\n${JSON.stringify(d.summary, null, 2)}`,
-    `\n[토론 전체]\n${transcriptText(session).slice(0, 40000)}`,
+    '\n' + f.wrap('사회자 정리', JSON.stringify(d.summary, null, 2)),
+    '\n' + f.wrap('토론 전체', transcriptText(session).slice(0, 40000)),
     '\n구성: # 제목, ## 1. 배경과 목표, ## 2. 제안 내용, ## 3. 근거, ## 4. 쟁점과 결정이 필요한 사항, ## 5. 다음 할 일',
     '규칙:',
     '- 문서 본문만 마크다운으로 출력하세요. 설명이나 인사말은 쓰지 마세요.',

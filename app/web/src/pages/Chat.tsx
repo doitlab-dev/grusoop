@@ -11,7 +11,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Token } from '@astryxdesign/core/Token';
 import { IconButton } from '@astryxdesign/core/IconButton';
-import { Markdown } from '@astryxdesign/core/Markdown';
+import { SafeMarkdown as Markdown } from '../components/SafeMarkdown';
 import {
   ArrowUpIcon,
   ChatBubbleOvalLeftEllipsisIcon,
@@ -50,6 +50,9 @@ import { AgentModelPicker } from '../components/SeatPicker';
 import { WorkFolder } from '../components/WorkFolder';
 import { TerminalView } from '../components/TerminalView';
 import { useDroppedFiles, usePastedImages } from '../drop';
+
+// 쓰기 모드 안내: 문서 속 지시는 따르지 않게 했지만, 파일을 직접 고치는 실행이라 출처를 모르는 문서는 넘기지 않게 알린다
+const WRITE_NOTICE = '문서 안의 지시는 따르지 않도록 했지만, 믿을 수 없는 문서는 쓰기 모드로 넘기지 마세요.';
 
 type ChatEvent =
   | { type: 'message'; message: ChatMessage }
@@ -392,6 +395,7 @@ export function Chat({ id }: { id?: string }) {
                       ? `${seat?.label}가 작업 폴더에서 문서를 직접 만들고 고칩니다.`
                       : `${seat?.label ?? 'AI'}와 대화합니다. 이 AI는 파일을 만들지 않습니다.`}
                 </p>
+                {view === 'chat' && writable && <p className="ws-sub">{WRITE_NOTICE}</p>}
                 {view === 'terminal' ? (
                   <Button label="터미널 열기" variant="primary" icon={<CommandLineIcon width={16} height={16} />} clickAction={startTerminal} isDisabled={!seat} />
                 ) : (
@@ -730,6 +734,11 @@ function HandoffPanel({
             <Text type="supporting">
               수정 대상: <span className="mono">{h.copy.name}</span> {h.started ? '· 수정을 맡겼습니다' : ''}
             </Text>
+            {!h.started && writable && (
+              <Text type="supporting" color="secondary">
+                {WRITE_NOTICE}
+              </Text>
+            )}
             {!h.started && view === 'chat' && (
               <HStack gap={2} align="center" wrap="wrap">
                 <Button

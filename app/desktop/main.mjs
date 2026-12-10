@@ -113,7 +113,9 @@ function createWindow(restore = null) {
     event.preventDefault();
     if (/^https?:/.test(url)) shell.openExternal(url);
   });
-  win.loadURL(restore?.hash ? `${baseUrl}#/${restore.hash}` : baseUrl);
+  // 로컬 API 토큰은 주소의 ?t=로 화면에 넘긴다 (화면이 읽고 주소창에서 지운다)
+  const entry = server?.apiToken ? `${baseUrl}?t=${encodeURIComponent(server.apiToken)}` : baseUrl;
+  win.loadURL(restore?.hash ? `${entry}#/${restore.hash}` : entry);
 }
 
 // 토론 주제 같은 글이 파일 이름이 되므로 경로 구분자·Windows 금지 문자를 바꾼다
