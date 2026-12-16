@@ -3,6 +3,7 @@ import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { createSession, emit, extractJson, revive, stripFence } from './hub.mjs';
 import { fence } from './promptGuard.mjs';
+import { resetActions } from './organize.mjs';
 import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, seatAgents, updateHistoryData, seatGuide } from './store.mjs';
 
 const debates = new Map();
@@ -48,6 +49,7 @@ export async function loadDebate(id) {
     summary: d.summary ?? null,
     conclusions: d.conclusions ?? [],
     drafts: d.drafts ?? null,
+    qna: d.qna ?? null,
     pendingUser: [],
     stopRequested: false,
     status: 'done',
@@ -207,6 +209,9 @@ async function continueOnce(session, { rounds = 1, direction = '', participants,
   session.summary = null;
   // 초안은 앞선 결론으로 쓴 것이라 지운다. 새 결론이 나오면 다시 쓴다.
   session.drafts = null;
+  // 예상 질문과 할 일 체크도 앞선 결론 기준이라 비운다 (만든 Jira 티켓은 Jira에 남는다)
+  session.qna = null;
+  await resetActions(session.id).catch((err) => console.warn('[debate] 할 일 체크 초기화 실패:', err?.message ?? err));
   session.stopRequested = false;
   session.status = 'running';
   emit(session, { type: 'continued', previous, fromRound, rounds: session.rounds, images: session.images ?? [] });
@@ -538,6 +543,7 @@ async function run(session) {
       summary: session.summary,
       conclusions: session.conclusions ?? [],
       drafts: session.drafts ?? null,
+      qna: session.qna ?? null,
     },
   });
   session.status = 'done';
@@ -561,7 +567,7 @@ export async function draftsFromDebate(id, writers = []) {
   const prompt = [
     '당신은 기획자입니다. 아래 토론 결과를 바탕으로 팀이 검토할 기획 문서 초안을 마크다운으로 쓰세요.',
     f.rule,
-    `주제: ${d.topic}`,
+    '\n' + f.wrap('토론 주제', d.topic),
     '\n' + f.wrap('사회자 정리', JSON.stringify(d.summary, null, 2)),
     '\n' + f.wrap('토론 전체', transcriptText(session).slice(0, 40000)),
     '\n구성: # 제목, ## 1. 배경과 목표, ## 2. 제안 내용, ## 3. 근거, ## 4. 쟁점과 결정이 필요한 사항, ## 5. 다음 할 일',
@@ -602,4 +608,64 @@ export async function debateContext(id) {
     transcript: transcriptText(session).slice(0, 40000),
     participants: d.participants.map((p) => speakerName(p)),
   };
+}
+
+// 예상 질문 Q&A: 결론을 보고할 때 받을 만한 날카로운 질문과 답변 초안을 관점별로 만든다. 결과는 기록에 남긴다.
+const QNA_VIEWS = ['대표(CEO)', '개발 리드', '법무·개인정보', '재무', '고객 지원'];
+
+// 같은 토론의 예상 질문을 동시에 두 번 만들지 않게 (탭을 옮겼다 와서 다시 눌러도 AI를 또 부르지 않는다)
+const qnaBusy = new Set();
+
+export async function qnaFromDebate(id, seat) {
+  if (qnaBusy.has(id)) throw new Error('예상 질문을 만들고 있습니다. 잠시 뒤에 다시 열어 보세요.');
+  qnaBusy.add(id);
+  try {
+    return await makeQna(id, seat);
+  } finally {
+    qnaBusy.delete(id);
+  }
+}
+
+async function makeQna(id, seat) {
+  const live = debates.get(id);
+  const saved = await getHistory(id);
+  const d = saved?.data ?? live;
+  if (!d) throw new Error('토론을 찾을 수 없습니다.');
+  if (!d.summary || d.summary.error) throw new Error('사회자 정리가 끝난 토론만 예상 질문을 만들 수 있습니다.');
+  const who = seat?.agentId ? seat : (d.moderator ?? live?.moderator ?? d.participants[0]);
+  const session = { topic: d.topic, participants: d.participants, transcript: d.transcript ?? [] };
+  const f = fence();
+  const prompt = [
+    '당신은 기획 결과를 보고하기 전에 예상 질문을 점검해 주는 동료입니다.',
+    f.rule,
+    `주제: ${d.topic}`,
+    '\n' + f.wrap('사회자 정리', JSON.stringify(d.summary, null, 2)),
+    '\n' + f.wrap('토론 전체', transcriptText(session).slice(0, 30000)),
+    `\n아래 관점에서 이 결론을 보고받는 사람이 던질 가장 날카로운 질문을 관점마다 하나씩, 모두 ${QNA_VIEWS.length}개 만드세요: ${QNA_VIEWS.join(', ')}`,
+    '각 질문에 토론 내용을 근거로 한 답변 초안(2~4문장)을 붙이세요. 토론에서 답이 나오지 않은 질문은 open을 true로 하고, answer에 무엇을 더 정해야 하는지 쓰세요.',
+    '도구나 명령어를 쓰지 말고, 아래 JSON 하나만 출력하세요 (설명·코드 블록 없이):',
+    '{"items": [{"view": "관점", "question": "질문", "answer": "답변 초안", "open": false}]}',
+  ].join('\n');
+  const raw = await runAgent(who.agentId, who.model, prompt);
+  const parsed = extractJson(raw);
+  const items = (Array.isArray(parsed?.items) ? parsed.items : [])
+    .filter((x) => x && typeof x.question === 'string' && x.question.trim())
+    .slice(0, 8)
+    .map((x) => ({
+      view: String(x.view ?? '').slice(0, 40),
+      question: x.question.trim().slice(0, 500),
+      answer: String(x.answer ?? '').trim().slice(0, 2000),
+      // 토론에서 답이 안 나와 더 정해야 하는 질문
+      open: x.open === true,
+    }));
+  if (!items.length) throw new Error('예상 질문을 만들지 못했습니다. 다른 AI로 다시 시도해 보세요.');
+  // 만드는 동안 토론을 이어가 결론이 바뀌었으면 이전 결론의 질문을 붙이지 않는다
+  const now = debates.get(id) ?? (await getHistory(id))?.data;
+  if (JSON.stringify(now?.summary ?? null) !== JSON.stringify(d.summary)) throw new Error('예상 질문을 만드는 동안 토론이 이어져 결론이 바뀌었습니다. 새 결론이 나오면 다시 만들어 주세요.');
+  const record = { at: new Date().toISOString(), by: { agentId: who.agentId, model: who.model ?? '', label: who.label ?? who.agentId }, items };
+  if (saved) await updateHistoryData(id, { qna: record });
+  // 만드는 동안 메모리에 올라온 세션에도 반영한다 (시작할 때 없었을 수 있다)
+  const cur = debates.get(id);
+  if (cur) cur.qna = record;
+  return record;
 }

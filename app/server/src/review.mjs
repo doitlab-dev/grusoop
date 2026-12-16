@@ -60,6 +60,7 @@ export async function loadReview(id) {
     docName: d.docName,
     docText: d.docText,
     request: d.request ?? '',
+    context: d.context ?? '',
     reviewers: d.reviewers ?? [],
     items: d.items ?? [],
     images: d.images ?? [],
@@ -67,6 +68,7 @@ export async function loadReview(id) {
     source: d.source ?? null,
     sourcePath: d.sourcePath ?? null,
     versions: versionsOf(d),
+    skipNotes: d.skipNotes ?? {},
     candidates: null,
     status: 'done',
   };
@@ -95,7 +97,7 @@ export function reviewInfo(s) {
     if (e.type === 'check-error') checkError = { n: e.n, message: e.message };
     if (e.type === 'check-start' || e.type === 'checked') checkError = null;
   }
-  const { docName, docText, request, reviewers, items, versions = [], candidates = null, status, createdAt, images = [], parts = 1, source = null, sourcePath = null } = s;
+  const { docName, docText, request, reviewers, items, versions = [], skipNotes = {}, candidates = null, status, createdAt, images = [], parts = 1, source = null, sourcePath = null } = s;
   return {
     id: s.id,
     title: s.title ?? docName,
@@ -105,6 +107,7 @@ export function reviewInfo(s) {
     reviewers,
     items,
     versions,
+    skipNotes,
     candidates,
     status,
     createdAt,
@@ -165,13 +168,15 @@ export function forgetReview(id) {
 
 // divide: 긴 문서를 나눈 부분들을 리뷰어에게 나눠 맡긴다 (꺼져 있으면 모든 리뷰어가 모든 부분을 본다)
 // source: 올린 원본 파일({ name, base64 }), sourcePath: 데스크톱 앱에서 그 파일이 있던 경로. 둘 다 없으면(붙여넣은 글, 링크) 글로만 고친다.
-export async function startReview({ docName, docText, request = '', reviewers, images = [], divide = false, source, sourcePath }) {
+export async function startReview({ docName, docText, request = '', context = '', reviewers, images = [], divide = false, source, sourcePath }) {
   if (!docText?.trim()) throw new Error('리뷰할 문서 내용이 없습니다.');
   if (!reviewers?.length) throw new Error('리뷰어를 1명 이상 선택하세요.');
   const session = createSession('review', {
     docName: docName || '붙여넣은 문서',
     docText,
     request,
+    // 자료함에서 고른 참고 자료 (서비스 맥락·정책서). 문서를 이 자료와 대조해 본다.
+    context: String(context ?? '').slice(0, 120000),
     reviewers: reviewers.map((r, i) => ({ ...r, key: `r${i + 1}` })),
     items: [],
     versions: [],
@@ -293,6 +298,7 @@ function reviewPrompt(session, r, part, total) {
     f.rule,
     seatGuide(r),
     session.request ? `작성자의 요청: ${session.request}` : '',
+    session.context ? `\n아래 참고 자료(서비스 맥락·정책 등)와 문서가 어긋나는 곳도 찾아 주세요. 참고 자료 자체는 검토 대상이 아닙니다.\n${f.wrap('참고 자료', session.context.slice(0, 40000))}` : '',
     session.images?.length ? `화면 시안 등 이미지 ${session.images.length}장이 함께 첨부되어 있습니다. 문서 내용과 이미지가 어긋나는 곳도 찾아 주세요.` : '',
     split ? `\n문서가 길어 ${total}부분으로 나눠 검토합니다. 아래 목차로 전체 구조를 참고하고, 지금 받은 부분만 검토하세요.\n${f.wrap('문서 목차', outline(session.docText))}` : '',
     '\n' +
@@ -596,6 +602,7 @@ async function addVersion(session, v) {
       docName: session.docName,
       docText: session.docText,
       request: session.request,
+      context: session.context ?? '',
       images: session.images ?? [],
       parts: session.parts ?? 1,
       source: session.source ?? null,
@@ -603,6 +610,7 @@ async function addVersion(session, v) {
       reviewers: session.reviewers,
       items: session.items,
       versions: session.versions,
+      skipNotes: session.skipNotes ?? {},
       // 예전 화면·공유 기록과 맞추기 위해 마지막 수정본을 revised로도 남긴다
       revised: { text: latest.text, itemIds: latest.itemIds ?? [], editor: latest.editor },
     },
@@ -610,4 +618,27 @@ async function addVersion(session, v) {
   session.status = 'done';
   emit(session, { type: 'revised', n, text: version.text, itemIds: version.itemIds ?? [] });
   dropLive(session.id);
+}
+
+// 미반영 사유: 고르지 않은 의견에 왜 반영하지 않았는지 적어 둔다. 의견 내보내기·공유에도 같이 나간다.
+// 리뷰마다 미반영 사유 저장을 한 줄로 세운다 (늦게 끝난 이전 저장이 나중 것을 덮지 않게)
+const skipQueues = new Map();
+
+export function setSkipNote(session, { itemId, note }) {
+  if (!session.items.some((it) => it.id === itemId)) return Promise.reject(new Error('의견을 찾을 수 없습니다.'));
+  const text = String(note ?? '').trim().slice(0, 1000);
+  const run = async () => {
+    const notes = { ...(session.skipNotes ?? {}) };
+    if (text) notes[itemId] = text;
+    else delete notes[itemId];
+    session.skipNotes = notes;
+    // 이미 기록으로 저장된 리뷰면 기록 파일도 고친다 (진행 중이면 실시간 파일에 같이 저장된다)
+    if (await getHistory(session.id)) await updateHistoryData(session.id, { skipNotes: notes });
+    emit(session, { type: 'skip-notes', skipNotes: notes });
+    return notes;
+  };
+  const next = (skipQueues.get(session.id) ?? Promise.resolve()).catch(() => {}).then(run);
+  skipQueues.set(session.id, next);
+  next.finally(() => skipQueues.get(session.id) === next && skipQueues.delete(session.id)).catch(() => {});
+  return next;
 }

@@ -28,7 +28,7 @@ import {
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
 import { AgentModelPicker, emptySeat, seatsReady } from '../components/SeatPicker';
-import { AppliedList, GroupToggle, ReviewItemCard, ReviewItemsBySeverity, type ItemSelection } from '../components/Views';
+import { AppliedList, GroupToggle, ReviewItemCard, ReviewItemsBySeverity, type ItemSelection, type SkipNotes } from '../components/Views';
 import { ShareDialog, type ShareSource } from '../components/ShareDialog';
 import { CommentableDoc } from '../components/CommentableDoc';
 import { CompareView } from '../components/CompareView';
@@ -158,6 +158,14 @@ export function ReviewRoom({ id }: { id: string }) {
   const status = info?.status;
   const versions = useMemo(() => info?.versions ?? [], [info]);
   const latest = versions[versions.length - 1] ?? null;
+  // 내보내기·공유에는 지금 반영하지 않은 의견의 사유만 싣는다 (나중에 반영한 의견의 예전 사유는 뺀다)
+  const outNotes = useMemo(() => {
+    const all = info?.skipNotes ?? {};
+    const applied = new Set(latest?.itemIds ?? []);
+    return Object.fromEntries(Object.entries(all).filter(([k]) => !applied.has(k)));
+  }, [info, latest]);
+  // 고르지 않은 의견의 미반영 사유 (저장하면 서버 이벤트로 다시 읽는다)
+  const skip: SkipNotes = useMemo(() => ({ notes: info?.skipNotes ?? {}, onSave: (itemId: string, note: string) => api.setSkipNote(id, itemId, note) }), [info, id]);
 
   // 처음 의견이 모이면 중요·보통 의견을 골라 둔다
   useEffect(() => {
@@ -196,9 +204,10 @@ export function ReviewRoom({ id }: { id: string }) {
           items: info.items,
           versions,
           revised: latest && { text: latest.text, itemIds: latest.itemIds, editor: latest.editor },
+          skipNotes: outNotes,
         },
       },
-    [info, id, latest, versions],
+    [info, id, latest, versions, outNotes],
   );
 
   if (missing && !info) {
@@ -312,8 +321,8 @@ export function ReviewRoom({ id }: { id: string }) {
               button={{ label: '의견 내보내기', variant: 'secondary', size: 'sm' }}
               hasChevron
               items={[
-                { label: 'Word 문서 (판정별 표)', onClick: () => downloadReviewDocx(info.docName, info.reviewers, items, `${docBase} 리뷰 의견.docx`) },
-                { label: '엑셀 (CSV)', onClick: () => downloadReviewCsv(info.reviewers, items, `${docBase} 리뷰 의견.csv`) },
+                { label: 'Word 문서 (판정별 표)', onClick: () => downloadReviewDocx(info.docName, info.reviewers, items, `${docBase} 리뷰 의견.docx`, latest ? latest.itemIds : null, outNotes) },
+                { label: '엑셀 (CSV)', onClick: () => downloadReviewCsv(info.reviewers, items, `${docBase} 리뷰 의견.csv`, latest ? latest.itemIds : null, outNotes) },
               ]}
             />
           )}
@@ -499,7 +508,7 @@ export function ReviewRoom({ id }: { id: string }) {
             )}
 
             {!reviewing && view === 'severity' ? (
-              <ReviewItemsBySeverity items={filtered} reviewers={info.reviewers} selection={selection} />
+              <ReviewItemsBySeverity items={filtered} reviewers={info.reviewers} selection={selection} skip={skip} />
             ) : (
               <Grid columns={{ minWidth: 360 }} gap={6} align="start">
                 {info.reviewers.map((r) => {
@@ -549,7 +558,7 @@ export function ReviewRoom({ id }: { id: string }) {
                           </Card>
                         ))}
                       {mine.map((it) => (
-                        <ReviewItemCard key={it.id} item={it} reviewer={r} showReviewer={false} showSeverity selection={selection} />
+                        <ReviewItemCard key={it.id} item={it} reviewer={r} showReviewer={false} showSeverity selection={selection} skip={skip} />
                       ))}
                     </VStack>
                   );

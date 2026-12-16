@@ -224,6 +224,7 @@ export async function listDecisions() {
         nextActions: Array.isArray(s.nextActions) ? s.nextActions : [],
         status: STATUSES.has(mark.status) ? mark.status : 'open',
         memo: typeof mark.memo === 'string' ? mark.memo : '',
+        ...actionMarks(mark),
         decidedAt: mark.updatedAt ?? null,
         projectId: org.members[r.id] ?? null,
       };
@@ -231,17 +232,59 @@ export async function listDecisions() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function saveDecision(id, { status, memo } = {}) {
+// 다음 할 일 체크리스트: done = 끝낸 항목 번호, tickets = 항목 번호 → 만든 Jira 티켓
+const httpsUrl = (u) => {
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+};
+
+function actionMarks(mark) {
+  const done = Array.isArray(mark.done) ? [...new Set(mark.done.filter((n) => Number.isInteger(n) && n >= 0 && n < 100))] : [];
+  const tickets = {};
+  for (const [k, t] of Object.entries(mark.tickets && typeof mark.tickets === 'object' ? mark.tickets : {})) {
+    if (/^(?:0|[1-9]\d?)$/.test(k) && typeof t?.key === 'string' && typeof t?.url === 'string' && httpsUrl(t.url)) tickets[k] = { key: t.key.slice(0, 40), url: t.url.slice(0, 500) };
+  }
+  return { done, tickets };
+}
+
+export async function getDecision(id) {
+  if (!ID.test(id)) throw new Error('기록을 찾을 수 없습니다.');
+  const mark = (await readJson(DECISIONS, {}))[id] ?? {};
+  return { status: STATUSES.has(mark.status) ? mark.status : 'open', memo: typeof mark.memo === 'string' ? mark.memo : '', ...actionMarks(mark) };
+}
+
+export function saveDecision(id, { status, memo, done, tickets } = {}) {
   if (!ID.test(id)) throw new Error('기록을 찾을 수 없습니다.');
   if (status !== undefined && !STATUSES.has(status)) throw new Error('상태가 올바르지 않습니다.');
+  if (done !== undefined && !Array.isArray(done)) throw new Error('체크 항목이 올바르지 않습니다.');
   return queueFile(DECISIONS, async () => {
     const d = await readJson(DECISIONS, {});
     const next = { ...(d[id] ?? {}) };
     if (status !== undefined) next.status = status;
     if (memo !== undefined) next.memo = String(memo).slice(0, 4000);
-    next.updatedAt = new Date().toISOString();
+    if (done !== undefined) next.done = actionMarks({ done }).done;
+    // 새로 만든 티켓은 기존 것에 더한다
+    if (tickets !== undefined) next.tickets = { ...actionMarks(next).tickets, ...actionMarks({ tickets }).tickets };
+    // 결정 일시는 상태·메모를 바꿀 때만 고친다 (할 일 체크·티켓 연결은 결정이 아니다)
+    if (status !== undefined || memo !== undefined || !next.updatedAt) next.updatedAt = new Date().toISOString();
     d[id] = next;
     await writeJsonAtomic(DECISIONS, d);
     return next;
+  });
+}
+
+// 토론을 이어서 하면 다음 할 일 목록이 새로 나오므로 체크와 티켓 표시를 비운다 (결정 상태·메모는 둔다)
+export function resetActions(id) {
+  if (!ID.test(id)) return Promise.resolve();
+  return queueFile(DECISIONS, async () => {
+    const d = await readJson(DECISIONS, {});
+    if (!d[id] || (!d[id].done && !d[id].tickets)) return;
+    const { done: _done, tickets: _tickets, ...rest } = d[id];
+    d[id] = rest;
+    await writeJsonAtomic(DECISIONS, d);
   });
 }

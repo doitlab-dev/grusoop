@@ -15,6 +15,7 @@ import { CheckCircleIcon } from '@heroicons/react/24/solid';
 import { api, DEBATE_DRAFT_KEY, seatTag, subscribe, type Agent, type Idea, type IdeationInfo, type IdeationMessage, type Preset, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
+import { LibraryPicker, useLibrary } from '../components/Library';
 import { PresetBar } from '../components/PresetBar';
 import { useApp, usableAgents } from '../state';
 
@@ -62,6 +63,7 @@ export function IdeationSetup() {
   const [picks, setPicks] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const lib = useLibrary();
 
   // 지난번에 고른 AI를 기억한다. 처음이면 연결된 AI 앞에서부터 3명까지.
   useEffect(() => {
@@ -89,7 +91,7 @@ export function IdeationSetup() {
     setError(null);
     setSending(true);
     try {
-      const { id } = await api.startIdeation({ topic: text, seats: toSeats(picks, usable) });
+      const { id } = await api.startIdeation({ topic: text, seats: toSeats(picks, usable), context: lib.context });
       go(`ideation/${id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -144,6 +146,9 @@ export function IdeationSetup() {
                   </div>
                   <div className="idea-presets">
                     <PresetBar onApply={applyPreset} hint="고르면 그 조합의 AI들로 바뀝니다 (최대 3명)" />
+                  </div>
+                  <div className="idea-presets">
+                    <LibraryPicker lib={lib} limit={20000} />
                   </div>
                   <p className="ws-hint">{picks.length === 1 ? '한 AI만 고르면 그 AI가 두 사람 몫으로 이야기해요.' : `최대 ${MAX_SEATS}명까지 고를 수 있어요.`}</p>
                   <div className="ws-suggest">

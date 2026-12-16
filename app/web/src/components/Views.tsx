@@ -1,7 +1,7 @@
 // 토론 내용·결론·수정본 비교를 보여주는 부분. 진행 화면과 링크 공유 보기 화면(share.html)이 함께 쓴다.
 import { useMemo, useState, type ReactNode } from 'react';
 import { diffWordsWithSpace } from 'diff';
-import { HStack, VStack } from '@astryxdesign/core/Layout';
+import { HStack, StackItem, VStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { Card } from '@astryxdesign/core/Card';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
@@ -12,7 +12,8 @@ import { Switch } from '@astryxdesign/core/Switch';
 import { Token } from '@astryxdesign/core/Token';
 import { Button } from '@astryxdesign/core/Button';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
-import type { DebateSummary, ReviewItem, Seat, TranscriptEntry, VersionCheck } from '../api';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import type { DebateSummary, JiraTicket, ReviewItem, Seat, TranscriptEntry, VersionCheck } from '../api';
 import { seatTag } from '../api';
 import { AgentIcon } from './AgentIcon';
 
@@ -185,7 +186,14 @@ function Turn({
   );
 }
 
-export function SummaryView({ summary, participants }: { summary: DebateSummary; participants: Seat[] }) {
+// checklist: 이 PC의 토론 화면에서만 넘긴다. 다음 할 일을 체크하고 만든 Jira 티켓을 옆에 보여 준다 (공유 화면은 목록만)
+export interface ActionChecklist {
+  done: number[];
+  tickets: Record<string, JiraTicket>;
+  onToggle: (index: number, on: boolean) => void;
+}
+
+export function SummaryView({ summary, participants, checklist }: { summary: DebateSummary; participants: Seat[]; checklist?: ActionChecklist }) {
   if (summary.error) return <Banner status="error" title="사회자가 정리하지 못했습니다" description={summary.error} />;
   const names = participants.map((p) => `${p.label}(${seatTag(p)})`);
   return (
@@ -217,11 +225,39 @@ export function SummaryView({ summary, participants }: { summary: DebateSummary;
             <Text as="h3" weight="bold">
               다음 할 일
             </Text>
-            <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7, fontSize: 14, listStyle: 'disc' }}>
-              {(summary.nextActions ?? []).map((a, i) => (
-                <li key={i}>{a}</li>
-              ))}
-            </ul>
+            {checklist ? (
+              <VStack gap={1.5}>
+                {(summary.nextActions ?? []).map((a, i) => {
+                  const ticket = checklist.tickets[String(i)];
+                  const isDone = checklist.done.includes(i);
+                  return (
+                    <HStack key={i} gap={2} align="start">
+                      <StackItem size="fill">
+                        <div className={isDone ? 'action-done' : undefined}>
+                          <CheckboxInput label={a} value={isDone} onChange={(on) => checklist.onToggle(i, on)} />
+                        </div>
+                      </StackItem>
+                      {ticket && (
+                        <a className="action-ticket mono" href={ticket.url} target="_blank" rel="noopener noreferrer" title="Jira에서 열기">
+                          {ticket.key}
+                        </a>
+                      )}
+                    </HStack>
+                  );
+                })}
+                {!!summary.nextActions?.length && (
+                  <Text type="supporting" color="secondary">
+                    {checklist.done.filter((n) => n < (summary.nextActions?.length ?? 0)).length}/{summary.nextActions.length}개 완료
+                  </Text>
+                )}
+              </VStack>
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7, fontSize: 14, listStyle: 'disc' }}>
+                {(summary.nextActions ?? []).map((a, i) => (
+                  <li key={i}>{a}</li>
+                ))}
+              </ul>
+            )}
           </VStack>
         </Card>
       </HStack>
@@ -304,6 +340,66 @@ export interface ItemSelection {
   isDisabled?: boolean;
 }
 
+// 미반영 사유: notes는 의견 id → 사유. onSave가 있으면 고르지 않은 의견에 사유를 적을 수 있다 (공유 화면은 보기만)
+export interface SkipNotes {
+  notes: Record<string, string>;
+  onSave?: (itemId: string, note: string) => Promise<unknown>;
+}
+
+function SkipNote({ itemId, skip }: { itemId: string; skip: SkipNotes }) {
+  const saved = skip.notes[itemId] ?? '';
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  if (!skip.onSave) {
+    return saved ? (
+      <Text type="supporting" color="secondary">
+        미반영 사유 · {saved}
+      </Text>
+    ) : null;
+  }
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await skip.onSave?.(itemId, draft);
+      setEditing(false);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (editing) {
+    return (
+      <HStack gap={1.5} align="center">
+        <TextInput label="미반영 사유" isLabelHidden size="sm" value={draft} onChange={setDraft} onEnter={save} placeholder="왜 반영하지 않는지 (예: 다음 버전에서 처리, 정책상 유지)" width="100%" hasAutoFocus />
+        <Button label="저장" size="sm" variant="secondary" isLoading={busy} clickAction={save} />
+        <Button label="취소" size="sm" variant="ghost" onClick={() => setEditing(false)} />
+      </HStack>
+    );
+  }
+  return (
+    <HStack gap={1.5} align="center" wrap="wrap">
+      {saved && (
+        <Text type="supporting" color="secondary">
+          미반영 사유 · {saved}
+        </Text>
+      )}
+      <button
+        type="button"
+        className="skip-note-btn"
+        onClick={() => {
+          setDraft(saved);
+          setEditing(true);
+        }}
+      >
+        {saved ? '사유 고치기' : '+ 미반영 사유'}
+      </button>
+    </HStack>
+  );
+}
+
 // 리뷰 의견 하나. showReviewer면 낸 AI를, showSeverity면 판정을 붙인다.
 export function ReviewItemCard({
   item,
@@ -311,14 +407,20 @@ export function ReviewItemCard({
   showReviewer = true,
   showSeverity = false,
   selection,
+  skip,
+  applied,
 }: {
   item: ReviewItem;
   reviewer?: Seat;
   showReviewer?: boolean;
   showSeverity?: boolean;
   selection?: ItemSelection;
+  skip?: SkipNotes;
+  // 공유 화면 등 선택 없이 볼 때: 이 의견이 수정본에 반영됐는지
+  applied?: boolean;
 }) {
   const on = selection?.picked.has(item.id) ?? false;
+  const skipped = selection ? !on : applied === false;
   return (
     <div className={on ? 'pick-card on' : 'pick-card'}>
       {selection && (
@@ -349,6 +451,7 @@ export function ReviewItemCard({
           )}
         </HStack>
         <Text>{item.text}</Text>
+        {skip && skipped && <SkipNote itemId={item.id} skip={skip} />}
       </VStack>
     </div>
   );
@@ -370,7 +473,19 @@ export function GroupToggle({ ids, selection }: { ids: string[]; selection?: Ite
 }
 
 // 리뷰 의견을 판정(중요·보통·제안)별로 묶고, 의견마다 어떤 AI가 냈는지 붙여 보여 준다
-export function ReviewItemsBySeverity({ items, reviewers, selection }: { items: ReviewItem[]; reviewers: Seat[]; selection?: ItemSelection }) {
+export function ReviewItemsBySeverity({
+  items,
+  reviewers,
+  selection,
+  skip,
+  appliedIds,
+}: {
+  items: ReviewItem[];
+  reviewers: Seat[];
+  selection?: ItemSelection;
+  skip?: SkipNotes;
+  appliedIds?: string[];
+}) {
   return (
     <VStack gap={8}>
       {SEVERITIES.map((sev) => {
@@ -385,7 +500,14 @@ export function ReviewItemsBySeverity({ items, reviewers, selection }: { items: 
               <GroupToggle ids={group.map((it) => it.id)} selection={selection} />
             </HStack>
             {group.map((it) => (
-              <ReviewItemCard key={it.id} item={it} reviewer={seatOf(reviewers, it.reviewer)} selection={selection} />
+              <ReviewItemCard
+                key={it.id}
+                item={it}
+                reviewer={seatOf(reviewers, it.reviewer)}
+                selection={selection}
+                skip={skip}
+                applied={appliedIds ? appliedIds.includes(it.id) : undefined}
+              />
             ))}
           </VStack>
         );

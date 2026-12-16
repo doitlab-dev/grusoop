@@ -351,17 +351,24 @@ export async function exportJira({ projectKey, issueTypeId, items = [], descript
   if (!list.length) throw new Error('만들 티켓이 없습니다.');
   const created = [];
   for (const summary of list) {
-    const r = await atlassianFetch(cfg, '/rest/api/3/issue', {
-      method: 'POST',
-      body: JSON.stringify({
-        fields: {
-          project: { key },
-          issuetype: { id: issueTypeId },
-          summary: summary.replace(/\s+/g, ' ').slice(0, 250),
-          description: markdownToAdf(description || summary),
-        },
-      }),
-    });
+    // 중간에 실패해도 이미 만든 티켓은 알려 준다 (다시 시도할 때 같은 티켓을 또 만들지 않게)
+    let r;
+    try {
+      r = await atlassianFetch(cfg, '/rest/api/3/issue', {
+        method: 'POST',
+        body: JSON.stringify({
+          fields: {
+            project: { key },
+            issuetype: { id: issueTypeId },
+            summary: summary.replace(/\s+/g, ' ').slice(0, 250),
+            description: markdownToAdf(description || summary),
+          },
+        }),
+      });
+    } catch (err) {
+      if (!created.length) throw err;
+      return { created, error: `${created.length}개를 만든 뒤 '${summary.slice(0, 40)}'에서 멈췄습니다. ${err?.message ?? err}` };
+    }
     created.push({ key: r.key, url: `${cfg.site}/browse/${r.key}`, summary });
   }
   return { created };

@@ -12,6 +12,7 @@ import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Pre
 import { Shell } from '../components/Shell';
 import { AgentModelPicker, SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { AttachBar, LinkImport } from '../components/Attachments';
+import { LibraryPicker, useLibrary } from '../components/Library';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
 import { PresetBar, presetSeats } from '../components/PresetBar';
@@ -90,15 +91,19 @@ export function DebateSetup() {
     setModerator({ agentId: usable[0].id, model: '', label: usable[0].name, persona: null });
   }, [usable.length, personas.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const lib = useLibrary();
+
   async function start() {
     setError(null);
     try {
+      // 직접 첨부한 문서를 먼저 두고 자료함 자료는 뒤에 붙인다 (길이 한도에서 잘려도 첨부 문서가 먼저 전달되게)
       let context = '';
       for (const f of files) {
         const { text } = await api.parseFile(f.name, await readFileBase64(f));
         context += `\n## ${f.name}\n${text}\n`;
       }
       for (const d of linked) context += `\n## ${d.name}\n${d.text}\n`;
+      if (lib.context) context += `\n${lib.context}\n`;
       const name = (id: string) => usable.find((a) => a.id === id)?.name ?? id;
       const { id } = await api.startDebate({
         topic,
@@ -141,6 +146,7 @@ export function DebateSetup() {
         </VStack>
 
         <AttachBar label="참고자료" docs={files} onDocs={setFiles} images={images} onImages={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
+        <LibraryPicker lib={lib} limit={20000} used={linked.reduce((n, d) => n + d.text.length, 0)} />
 
         <VStack gap={2}>
           <LinkImport label="참고자료 링크" onImported={(doc) => setLinked((list) => [...list, doc])} />

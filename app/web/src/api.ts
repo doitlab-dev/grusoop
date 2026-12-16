@@ -215,6 +215,15 @@ export interface PresetSeat {
   roleId?: string | null;
 }
 
+// 자료함 항목 (always: 시작할 때 처음부터 골라 둘 기본 맥락)
+export interface LibraryItem {
+  id: string;
+  name: string;
+  text: string;
+  always: boolean;
+  updatedAt?: string;
+}
+
 export interface Preset {
   id: string;
   name: string;
@@ -243,7 +252,16 @@ export interface DebateInfo {
   createdAt: string;
   images: ImageRef[];
   drafts: DraftSet | null;
+  qna: QnaSet | null;
   conclusions: Conclusion[];
+}
+
+// 예상 질문 Q&A (토론 결과를 보고할 때 받을 만한 질문과 답변 초안)
+export interface QnaSet {
+  at: string;
+  by: Seat;
+  // open: 토론에서 답이 안 나와 더 정해야 하는 질문
+  items: { view: string; question: string; answer: string; open?: boolean }[];
 }
 
 export interface ReviewInfo {
@@ -255,6 +273,8 @@ export interface ReviewInfo {
   reviewers: Seat[];
   items: ReviewItem[];
   versions: Version[];
+  // 의견 id → 미반영 사유
+  skipNotes: Record<string, string>;
   candidates: { version: Partial<Version>; results: Candidate[] } | null;
   status: 'reviewing' | 'interrupted' | 'selecting' | 'revising' | 'choosing' | 'done';
   createdAt: string;
@@ -464,8 +484,23 @@ export interface Decision {
   nextActions: string[];
   status: DecisionStatus;
   memo: string;
+  done: number[];
+  tickets: Record<string, JiraTicket>;
   decidedAt: string | null;
   projectId: string | null;
+}
+
+export interface JiraTicket {
+  key: string;
+  url: string;
+}
+
+// 토론 하나의 결정 상태와 다음 할 일 체크리스트
+export interface DecisionMark {
+  status: DecisionStatus;
+  memo: string;
+  done: number[];
+  tickets: Record<string, JiraTicket>;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -497,10 +532,15 @@ export const api = {
   review: (id: string) => request<ReviewInfo>(`/api/reviews/${id}`),
   interject: (id: string, text: string, to: string | null = null) => post(`/api/debates/${id}/interject`, { text, to }),
   drafts: (id: string, writers: Seat[]) => post<DraftSet>(`/api/debates/${id}/drafts`, { writers }),
+  debateQna: (id: string, seat: Seat | null) => post<QnaSet>(`/api/debates/${id}/qna`, { seat }),
   replaceDebateSeat: (id: string, key: string, seat: Seat) => post(`/api/debates/${id}/seat`, { key, seat }),
   continueDebate: (id: string, rounds: number, direction: string, participants?: Seat[], extra?: { context?: string; images?: ImageUpload[] }) =>
     post(`/api/debates/${id}/continue`, { rounds, direction, participants, ...extra }),
   templates: () => request<Template[]>('/api/templates'),
+  library: () => request<LibraryItem[]>('/api/library'),
+  // 자료 하나 추가(id 빈 글자)·수정. 저장된 전체 목록과 그 자료의 id를 돌려준다.
+  saveLibraryItem: (item: LibraryItem) => request<{ id: string; list: LibraryItem[] }>('/api/library', { method: 'POST', body: JSON.stringify(item) }),
+  deleteLibraryItem: (id: string) => request<LibraryItem[]>(`/api/library/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   presets: () => request<Preset[]>('/api/presets'),
   savePresets: (list: Preset[]) => request<Preset[]>('/api/presets', { method: 'PUT', body: JSON.stringify(list) }),
   refineTopic: (body: { kind: 'debate' | 'review'; topic: string; agentId: string; model?: string; answers?: { q: string; a: string }[] }) =>
@@ -517,13 +557,15 @@ export const api = {
   setRecordProject: (id: string, projectId: string | null) => request(`/api/history/${id}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) }),
   setRecordPinned: (id: string, pinned: boolean) => request(`/api/history/${id}/pin`, { method: 'PUT', body: JSON.stringify({ pinned }) }),
   decisions: () => request<Decision[]>('/api/decisions'),
-  saveDecision: (id: string, patch: { status?: DecisionStatus; memo?: string }) =>
+  decision: (id: string) => request<DecisionMark>(`/api/decisions/${id}`),
+  saveDecision: (id: string, patch: { status?: DecisionStatus; memo?: string; done?: number[]; tickets?: Record<string, JiraTicket> }) =>
     request<{ status?: DecisionStatus; memo?: string; updatedAt: string }>(`/api/decisions/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   shareStatus: (id: string) => request<ShareStatus>(`/api/shares/${id}`),
   // 링크를 열 때(link)는 지금까지의 내용을 함께 올린다. 나만(private)으로 바꾸면 공유 서버의 내용이 지워진다.
   // expiresInDays: 링크 유지 기간을 바꿀 때만 준다 (주지 않으면 지금 기간 그대로)
-  setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot, expiresInDays?: ShareExpiryDays) =>
-    request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot, expiresInDays }) }),
+  // password: 열람 암호 (null이면 해제, 주지 않으면 그대로)
+  setShare: (id: string, access: ShareAccess, snapshot?: ShareSnapshot, expiresInDays?: ShareExpiryDays, password?: string | null) =>
+    request<ShareStatus>(`/api/shares/${id}`, { method: 'PUT', body: JSON.stringify({ access, snapshot, expiresInDays, password }) }),
   // 링크를 받은 사람이 남긴 의견
   shareComments: (id: string) => request<ShareComment[]>(`/api/shares/${id}/comments`),
   deleteShareComment: (id: string, commentId: string) => request<ShareComment[]>(`/api/shares/${id}/comments/${commentId}`, { method: 'DELETE' }),
@@ -531,7 +573,7 @@ export const api = {
   resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
   resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
   startReview: (body: unknown) => post<{ id: string }>('/api/reviews', body),
-  startIdeation: (body: { topic: string; seats: Seat[] }) => post<{ id: string }>('/api/ideations', body),
+  startIdeation: (body: { topic: string; seats: Seat[]; context?: string }) => post<{ id: string }>('/api/ideations', body),
   ideation: (id: string) => request<IdeationInfo>(`/api/ideations/${id}`),
   sayIdeation: (id: string, text: string) => post<{ ok: true }>(`/api/ideations/${id}/say`, { text }),
   continueIdeation: (id: string) => post<{ ok: true }>(`/api/ideations/${id}/continue`, {}),
@@ -546,6 +588,7 @@ export const api = {
   refine: (id: string, body: unknown) => post(`/api/reviews/${id}/refine`, body),
   choose: (id: string, text: string, editors: Seat[]) => post(`/api/reviews/${id}/choose`, { text, editors }),
   discardCandidates: (id: string) => post(`/api/reviews/${id}/discard`, {}),
+  setSkipNote: (id: string, itemId: string, note: string) => request(`/api/reviews/${id}/skip-note`, { method: 'PUT', body: JSON.stringify({ itemId, note }) }),
   retryReviewer: (id: string, key: string, seat?: Seat) => post(`/api/reviews/${id}/retry`, { key, seat }),
   checkVersion: (id: string, n: number) => post(`/api/reviews/${id}/check`, { n }),
   stopCheck: (id: string) => post(`/api/reviews/${id}/check/stop`, {}),
@@ -557,7 +600,7 @@ export const api = {
   exportNotion: (body: { parentUrl: string; title: string; markdown: string }) => post<{ url: string }>('/api/export/notion', body),
   jiraIssueTypes: (project: string) => request<{ id: string; name: string }[]>(`/api/integrations/jira/issuetypes?project=${encodeURIComponent(project)}`),
   exportJira: (body: { projectKey: string; issueTypeId: string; items: string[]; description?: string }) =>
-    post<{ created: { key: string; url: string; summary: string }[] }>('/api/export/jira', body),
+    post<{ created: { key: string; url: string; summary: string }[]; error?: string }>('/api/export/jira', body),
   settings: () => request<AppSettings>('/api/settings'),
   saveSettings: (patch: Partial<AppSettings>) => request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   startChat: (body: { seat: Seat; text?: string; images?: ImageUpload[]; workspace?: string; mode?: AgentView }) => post<{ id: string }>('/api/chats', body),
@@ -649,23 +692,29 @@ export function downloadDocx(markdown: string, fileName: string) {
 }
 
 // 리뷰 의견 목록: 판정별 표가 든 Word 문서
-export function downloadReviewDocx(docName: string, reviewers: Seat[], items: ReviewItem[], fileName: string) {
-  return downloadFrom('/api/export/review-docx', { docName, reviewers, items, fileName }, fileName);
+// applied: 반영한 의견 id (수정본이 있을 때), skipNotes: 미반영 사유 → 둘 중 하나라도 있으면 '반영 여부 · 사유' 칸을 붙인다
+export function downloadReviewDocx(docName: string, reviewers: Seat[], items: ReviewItem[], fileName: string, applied: string[] | null = null, skipNotes: Record<string, string> = {}) {
+  return downloadFrom('/api/export/review-docx', { docName, reviewers, items, fileName, applied, skipNotes }, fileName);
 }
 
 // 리뷰 의견 목록: 엑셀에서 바로 열리는 CSV (한글이 깨지지 않게 BOM을 붙인다)
-export function downloadReviewCsv(reviewers: Seat[], items: ReviewItem[], fileName: string) {
+export function downloadReviewCsv(reviewers: Seat[], items: ReviewItem[], fileName: string, applied: string[] | null = null, skipNotes: Record<string, string> = {}) {
   const who = (key: string) => {
     const r = reviewers.find((x) => x.key === key);
     const tag = [r?.role?.name, r?.persona?.name].filter(Boolean).join(' · ');
     return r ? `${r.label}${tag ? ` · ${tag}` : ''}` : key;
   };
-  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  // =·+·-·@로 시작하는 칸은 엑셀이 수식으로 읽지 않게 앞에 '를 붙인다
+  const esc = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
   const order = { 중요: 0, 보통: 1, 제안: 2 };
   const rows = [...items]
     .sort((a, b) => order[a.severity] - order[b.severity])
-    .map((it) => [it.severity, it.location || '전체', it.text, who(it.reviewer), it.common ? '공통' : ''].map(esc).join(','));
-  const csv = ['판정,위치,의견,낸 AI,공통 지적', ...rows].join('\r\n');
+    .map((it) =>
+      [it.severity, it.location || '전체', it.text, who(it.reviewer), it.common ? '공통' : '', applied ? (applied.includes(it.id) ? '반영' : '미반영') : '', Object.prototype.hasOwnProperty.call(skipNotes, it.id) ? skipNotes[it.id] : '']
+        .map(esc)
+        .join(','),
+    );
+  const csv = ['판정,위치,의견,낸 AI,공통 지적,반영 여부,미반영 사유', ...rows].join('\r\n');
   saveBlob(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }), fileName);
 }
 

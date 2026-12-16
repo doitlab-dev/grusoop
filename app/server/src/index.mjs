@@ -6,14 +6,15 @@ import { detectAgents, installAgent, stopAllAgents, listModels, setAgentAllowed,
 import { busyChats, resumeAfterRestart as resumeChats, chatFile, chatFiles, chatInfo, checkFolder, forgetChat, loadChat, makeHandoffCopy, openAppTerminal, openChatFolder, openChatTerminal, renameChat, runHandoff, runningChats, send, setHandoffFolder, startChat, startDebateHandoff, startHandoff, stopChat, WORKSPACE_DEFAULT } from './chat.mjs';
 import { pickFolder } from './system.mjs';
 import { chatTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, streamTerminal, writeTerminal } from './terminal.mjs';
-import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debateContext, draftsFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
+import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debateContext, draftsFromDebate, qnaFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
 import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
 import { busyIdeations, continueIdeation, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, sayIdeation, startIdeation, stopIdeation, wrapIdeation } from './ideation.mjs';
 import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
-import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck } from './review.mjs';
+import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck, setSkipNote } from './review.mjs';
 import { deleteShareComment, forgetShare, setShare, shareComments, shareStatus } from './share.mjs';
-import { createProject, deleteProject, forgetOrganize, getOrganize, listDecisions, renameProject, saveDecision, searchHistory, setRecordPinned, setRecordProject } from './organize.mjs';
+import { deleteLibraryItem, listLibrary, saveLibraryItem } from './library.mjs';
+import { createProject, deleteProject, forgetOrganize, getOrganize, getDecision, listDecisions, renameProject, saveDecision, searchHistory, setRecordPinned, setRecordProject } from './organize.mjs';
 import { closeStore, deleteHistory, getHistory, restartMarker, saveRestartMarker, getPersonas, getSettings, getTemplates, imagePath, listHistory, renameHistory, savePersonas, saveSettings, saveTemplates, getRoles, saveRoles, getPresets, savePresets } from './store.mjs';
 import { cleanPresets, refineTopic } from './presets.mjs';
 
@@ -156,6 +157,9 @@ app.put('/api/templates', wrap(async (req, res) => {
 }));
 
 // AI 조합 프리셋
+app.get('/api/library', wrap(async (_req, res) => res.json(await listLibrary())));
+app.post('/api/library', wrap(async (req, res) => res.json(await saveLibraryItem(req.body))));
+app.delete('/api/library/:id', wrap(async (req, res) => res.json(await deleteLibraryItem(req.params.id))));
 app.get('/api/presets', wrap(async (_req, res) => res.json(await getPresets())));
 app.put('/api/presets', wrap(async (req, res) => {
   const list = cleanPresets(req.body);
@@ -239,8 +243,8 @@ app.get('/api/debates/:id/stream', async (req, res) => {
 app.get('/api/debates/:id', wrap(async (req, res) => {
   const s = await loadDebate(req.params.id);
   if (!s) return res.status(404).json({ error: '토론을 찾을 수 없습니다.' });
-  const { topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images = [], drafts = null, conclusions = [] } = s;
-  res.json({ id: s.id, topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images, drafts, conclusions });
+  const { topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images = [], drafts = null, qna = null, conclusions = [] } = s;
+  res.json({ id: s.id, topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images, drafts, qna, conclusions });
 }));
 app.post('/api/debates/:id/continue', wrap(async (req, res) => {
   const s = await loadDebate(req.params.id);
@@ -267,6 +271,7 @@ app.post('/api/debates/:id/stop', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 app.post('/api/debates/:id/drafts', wrap(async (req, res) => res.json(await draftsFromDebate(req.params.id, req.body?.writers))));
+app.post('/api/debates/:id/qna', wrap(async (req, res) => res.json(await qnaFromDebate(req.params.id, req.body?.seat))));
 // 토론 이력과 결론을 새 CLI 채팅(또는 터미널)으로 넘긴다
 app.post('/api/debates/:id/handoff', wrap(async (req, res) => {
   const ctx = await debateContext(req.params.id);
@@ -311,6 +316,7 @@ app.post('/api/reviews/:id/revise', onReview((s, body) => revise(s, body)));
 app.post('/api/reviews/:id/refine', onReview((s, body) => refine(s, body)));
 app.post('/api/reviews/:id/choose', onReview((s, body) => choose(s, body)));
 app.post('/api/reviews/:id/discard', onReview((s) => discardCandidates(s)));
+app.put('/api/reviews/:id/skip-note', onReview((s, body) => setSkipNote(s, body)));
 app.post('/api/reviews/:id/retry', onReview((s, body) => retryReviewer(s, body.key, body.seat)));
 // 수정본에 고른 의견이 반영됐는지 리뷰어에게 다시 확인받는다
 app.post('/api/reviews/:id/check', onReview((s, body) => checkVersion(s, body.n)));
@@ -408,6 +414,7 @@ app.put('/api/history/:id/project', wrap(async (req, res) => res.json({ ok: awai
 app.put('/api/history/:id/pin', wrap(async (req, res) => res.json({ ok: await setRecordPinned(req.params.id, Boolean(req.body?.pinned)) })));
 // 의사결정 로그
 app.get('/api/decisions', wrap(async (_req, res) => res.json(await listDecisions())));
+app.get('/api/decisions/:id', wrap(async (req, res) => res.json(await getDecision(req.params.id))));
 app.put('/api/decisions/:id', wrap(async (req, res) => res.json(await saveDecision(req.params.id, req.body ?? {}))));
 app.patch('/api/history/:id', wrap(async (req, res) => {
   const title = String(req.body?.title ?? '').trim();
@@ -435,7 +442,7 @@ app.get('/api/history/:id', wrap(async (req, res) => {
 
 // 링크 공유 (나만 / 링크가 있는 모든 사용자)
 app.get('/api/shares/:id', wrap(async (req, res) => res.json(await shareStatus(req.params.id))));
-app.put('/api/shares/:id', wrap(async (req, res) => res.json(await setShare(req.params.id, req.body?.access, req.body?.snapshot, req.body?.expiresInDays))));
+app.put('/api/shares/:id', wrap(async (req, res) => res.json(await setShare(req.params.id, req.body?.access, req.body?.snapshot, req.body?.expiresInDays, req.body?.password))));
 // 링크를 받은 사람이 남긴 의견 보기·지우기
 app.get('/api/shares/:id/comments', wrap(async (req, res) => res.json(await shareComments(req.params.id))));
 app.delete('/api/shares/:id/comments/:cid', wrap(async (req, res) => res.json(await deleteShareComment(req.params.id, req.params.cid))));

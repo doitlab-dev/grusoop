@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
@@ -14,7 +14,7 @@ import { ProgressBar } from '@astryxdesign/core/ProgressBar';
 import { ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { XMarkIcon } from '@heroicons/react/24/outline';
-import { api, chooseFolder, isImageFile, readFileBase64, seatTag, toUploads, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DraftSet, type ImageRef, type Seat, type TranscriptEntry } from '../api';
+import { api, chooseFolder, isImageFile, readFileBase64, seatTag, toUploads, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DecisionMark, type DraftSet, type ImageRef, type JiraTicket, type QnaSet, type Seat, type TranscriptEntry } from '../api';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 import { useApp, usableAgents } from '../state';
@@ -27,6 +27,8 @@ import { CompareView } from '../components/CompareView';
 import { ExportMenu } from '../components/ExportMenu';
 import { AttachBar, ImageStrip } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
+import { downloadPdf } from '../pdf';
+import { copyText, onePagerMarkdown, QnaPanel, summaryText } from '../components/DebateExtras';
 
 type DebateEvent =
   | { type: 'round'; round: number }
@@ -55,6 +57,7 @@ interface Base {
   order?: 'sequential' | 'parallel' | 'moderated';
   images?: ImageRef[];
   drafts?: DraftSet | null;
+  qna?: QnaSet | null;
   conclusions?: Conclusion[];
 }
 
@@ -246,7 +249,9 @@ function toMarkdown(base: Base, transcript: TranscriptEntry[], summary: DebateSu
 }
 
 export function DebateRoom({ id }: { id: string }) {
-  const { refreshHistory, go, agents } = useApp();
+  const { refreshHistory, go, agents, history } = useApp();
+  // 기록 제목(AI가 줄인 제목·사용자가 바꾼 이름). 공유·내보내기 제목과 파일 이름에 쓴다 (없으면 주제 그대로)
+  const recordTitle = history.find((h) => h.id === id)?.title?.trim() || null;
   const usable = usableAgents(agents);
   const [base, setBase] = useState<Base | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
@@ -268,7 +273,61 @@ export function DebateRoom({ id }: { id: string }) {
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null); // 이어서 진행·지금 끝내기 요청이 실패했을 때
-  const [use, setUse] = useState<'draft' | 'cli' | 'export'>('draft'); // 토론 결과 활용 방법
+  const [use, setUse] = useState<'draft' | 'cli' | 'qna' | 'export'>('draft'); // 토론 결과 활용 방법
+  const [qna, setQna] = useState<QnaSet | null>(null);
+  // 결정 상태·다음 할 일 체크·만든 Jira 티켓 (의사결정 로그와 같은 저장소)
+  const [mark, setMark] = useState<DecisionMark | null>(null);
+  const [copied, setCopied] = useState<'ok' | 'fail' | null>(null);
+  // 저장된 체크 상태를 다 읽기 전에는 체크를 막는다 (늦게 온 응답이 방금 한 체크를 덮지 않게)
+  const [markReady, setMarkReady] = useState(false);
+  // 토론을 이어가면 1 늘린다. 이전 결론으로 만들던 예상 질문이 늦게 와도 버린다.
+  const conclusionGen = useRef(0);
+
+  useEffect(() => {
+    let gone = false;
+    setMark(null);
+    setMarkReady(false);
+    api
+      .decision(id)
+      .then((m) => !gone && setMark(m))
+      .catch(() => {})
+      .finally(() => !gone && setMarkReady(true));
+    return () => {
+      gone = true;
+    };
+  }, [id]);
+
+  const emptyMark: DecisionMark = { status: 'open', memo: '', done: [], tickets: {} };
+
+  // 저장에 실패하면 화면을 저장된 상태로 다시 맞춘다 (연달아 누른 다른 체크까지 되돌리지 않게 서버에서 다시 읽는다)
+  const resyncMark = () =>
+    api
+      .decision(id)
+      .then(setMark)
+      .catch(() => {});
+
+  function toggleAction(i: number, on: boolean) {
+    const cur = mark ?? emptyMark;
+    const done = on ? [...new Set([...cur.done, i])] : cur.done.filter((n) => n !== i);
+    setMark({ ...cur, done });
+    api.saveDecision(id, { done }).catch((e) => {
+      setActionError(`할 일 체크를 저장하지 못했습니다. ${e instanceof Error ? e.message : String(e)}`);
+      resyncMark();
+    });
+  }
+
+  // 만들기 시작한 때의 결론과 지금 결론이 같을 때만 받는다
+  const qnaSetter = (gen: number) => (q: QnaSet) => {
+    if (gen === conclusionGen.current) setQna(q);
+  };
+
+  function addTickets(byIndex: Record<string, JiraTicket>) {
+    setMark((m) => ({ ...(m ?? emptyMark), tickets: { ...(m?.tickets ?? {}), ...byIndex } }));
+    api.saveDecision(id, { tickets: byIndex }).catch((e) => {
+      setActionError(`Jira 티켓은 만들었지만 할 일에 연결하지 못했습니다. ${e instanceof Error ? e.message : String(e)}`);
+      resyncMark();
+    });
+  }
 
   useEffect(() => {
     let closed = false;
@@ -279,6 +338,9 @@ export function DebateRoom({ id }: { id: string }) {
         if (closed) return;
         setBase(info);
         setDrafts(info.drafts);
+        setQna(info.qna ?? null);
+        // 스트림은 지난 이벤트부터 다시 보낸다. 이미 끝난 '이어가기'를 다시 받으면 지금 불러온 초안·질문·체크를 지우면 안 된다.
+        seen.pastContinues = info.conclusions?.length ?? 0;
         const unsub = subscribe<DebateEvent>(`/api/debates/${id}/stream`, onEvent, () => setPhase('missing'));
         cleanup = unsub;
       })
@@ -288,6 +350,7 @@ export function DebateRoom({ id }: { id: string }) {
           const d = rec.data as unknown as Base & { transcript: TranscriptEntry[]; summary: DebateSummary };
           setBase(d);
           setDrafts(d.drafts ?? null);
+          setQna(d.qna ?? null);
           setConclusions(d.conclusions ?? []);
           setTranscript(d.transcript);
           setSummary(d.summary);
@@ -297,7 +360,7 @@ export function DebateRoom({ id }: { id: string }) {
         }
       });
     let cleanup = () => {};
-    const seen = { turns: [] as TranscriptEntry[], conclusions: [] as Conclusion[] };
+    const seen = { turns: [] as TranscriptEntry[], conclusions: [] as Conclusion[], continues: 0, pastContinues: 0 };
     function onEvent(e: DebateEvent) {
       switch (e.type) {
         case 'round':
@@ -346,7 +409,14 @@ export function DebateRoom({ id }: { id: string }) {
           if (e.previous) seen.conclusions = [...seen.conclusions, { summary: e.previous, afterRound: e.fromRound - 1 }];
           setConclusions(seen.conclusions);
           setSummary(null);
-          setDrafts(null);
+          seen.continues += 1;
+          if (seen.continues > seen.pastContinues) {
+            // 지금 막 이어간 것: 앞선 결론으로 만든 초안·질문·체크를 비운다 (서버도 같이 비운다)
+            setDrafts(null);
+            setQna(null);
+            conclusionGen.current += 1;
+            setMark((m) => m && { ...m, done: [], tickets: {} });
+          }
           setErrors([]);
           setFatal(null);
           setStopping(false);
@@ -400,11 +470,11 @@ export function DebateRoom({ id }: { id: string }) {
       base && {
         localId: id,
         kind: 'debate',
-        title: base.topic,
+        title: recordTitle ?? base.topic,
         meta: `참가자 ${base.participants.length}명 · ${base.rounds}라운드`,
         data: { topic: base.topic, participants: base.participants, transcript, summary, conclusions },
       },
-    [base, id, transcript, summary, conclusions],
+    [base, id, transcript, summary, conclusions, recordTitle],
   );
 
   async function send() {
@@ -508,11 +578,46 @@ export function DebateRoom({ id }: { id: string }) {
           )}
           {done && (
             <ExportMenu
-              title={base.topic.slice(0, 120)}
+              title={(recordTitle ?? base.topic).slice(0, 120)}
               markdown={toMarkdown({ ...base, conclusions }, transcript, summary)}
               jiraItems={summary && !summary.error ? summary.nextActions : undefined}
+              jiraSkip={[...(mark?.done ?? []), ...Object.keys(mark?.tickets ?? {}).map(Number)]}
+              onJiraCreated={addTickets}
               jiraDescription={summary && !summary.error ? `토론 '${base.topic}'에서 나온 할 일입니다.\n\n추천안: ${summary.recommendation ?? ''}\n\n${summary.rationale ?? ''}` : ''}
-              extraItems={[{ label: 'Word 문서 (DOCX)', onClick: () => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${base.topic.slice(0, 40)}.docx`) }]}
+              extraItems={[
+                { label: 'Word 문서 (DOCX)', onClick: () => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${(recordTitle ?? base.topic).slice(0, 40)}.docx`) },
+                ...(summary && !summary.error
+                  ? [
+                      {
+                        label: '원페이저 (PDF)',
+                        onClick: () => {
+                          const t = recordTitle ?? base.topic;
+                          downloadPdf(t, onePagerMarkdown(t, base.topic, summary, mark ?? undefined, qna, false), `${t.slice(0, 40)} 원페이저.pdf`).catch((e) => alert(e instanceof Error ? e.message : String(e)));
+                        },
+                      },
+                      {
+                        label: '원페이저 (DOCX)',
+                        onClick: () => {
+                          const t = recordTitle ?? base.topic;
+                          downloadDocx(onePagerMarkdown(t, base.topic, summary, mark ?? undefined, qna), `${t.slice(0, 40)} 원페이저.docx`).catch((e) => alert(e instanceof Error ? e.message : String(e)));
+                        },
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          )}
+          {done && summary && !summary.error && (
+            <Button
+              label={copied === 'ok' ? '복사했습니다' : copied === 'fail' ? '복사하지 못했습니다' : '요약 복사'}
+              variant="secondary"
+              size="sm"
+              tooltip="Slack·메일에 붙여 넣을 짧은 요약 (추천안·근거·남은 할 일)"
+              clickAction={async () => {
+                const ok = await copyText(summaryText(recordTitle ?? base.topic, summary, mark ?? undefined));
+                setCopied(ok ? 'ok' : 'fail');
+                setTimeout(() => setCopied(null), 1500);
+              }}
             />
           )}
           <Button label="공유" variant="secondary" size="sm" icon={<ArrowUpOnSquareIcon width={14} height={14} />} onClick={() => setSharing(true)} />
@@ -542,7 +647,11 @@ export function DebateRoom({ id }: { id: string }) {
           <ImageStrip sessionId={id} images={base.images ?? []} />
           {summary && (
             <>
-              <SummaryView summary={summary} participants={base.participants} />
+              <SummaryView
+                summary={summary}
+                participants={base.participants}
+                checklist={done && !summary.error && markReady ? { done: mark?.done ?? [], tickets: mark?.tickets ?? {}, onToggle: toggleAction } : undefined}
+              />
               {done && !summary.error && (
                 <Card padding={4} variant="muted">
                   <VStack gap={3}>
@@ -555,6 +664,7 @@ export function DebateRoom({ id }: { id: string }) {
                     <SegmentedControl label="활용 방법" value={use} onChange={(v) => setUse(v as typeof use)} size="sm">
                       <SegmentedControlItem value="draft" label="문서 초안 생성" />
                       <SegmentedControlItem value="cli" label="CLI로 전달" />
+                      <SegmentedControlItem value="qna" label="예상 질문" />
                       <SegmentedControlItem value="export" label="결과 내보내기" />
                     </SegmentedControl>
                     {use === 'draft' && (
@@ -595,6 +705,7 @@ export function DebateRoom({ id }: { id: string }) {
                       </>
                     )}
                     {use === 'cli' && <DebateToCli id={id} />}
+                    {use === 'qna' && <QnaPanel id={id} qna={qna} onChange={qnaSetter(conclusionGen.current)} />}
                     {use === 'export' && (
                       <VStack gap={2}>
                         <Text type="supporting" color="secondary">
@@ -608,7 +719,7 @@ export function DebateRoom({ id }: { id: string }) {
                               const blob = new Blob([toMarkdown({ ...base, conclusions }, transcript, summary)], { type: 'text/markdown' });
                               const a = document.createElement('a');
                               a.href = URL.createObjectURL(blob);
-                              a.download = `${base.topic.slice(0, 40)}.md`;
+                              a.download = `${(recordTitle ?? base.topic).slice(0, 40)}.md`;
                               a.click();
                               URL.revokeObjectURL(a.href);
                             }}
@@ -616,7 +727,7 @@ export function DebateRoom({ id }: { id: string }) {
                           <Button
                             label="Word(DOCX)로 저장"
                             variant="secondary"
-                            clickAction={() => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${base.topic.slice(0, 40)}.docx`)}
+                            clickAction={() => downloadDocx(toMarkdown({ ...base, conclusions }, transcript, summary), `${(recordTitle ?? base.topic).slice(0, 40)}.docx`)}
                           />
                         </HStack>
                       </VStack>

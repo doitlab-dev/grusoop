@@ -7,15 +7,31 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.4.5';
+export const WHATS_NEW_VERSION = '0.4.6';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
 const SLIDES: Slide[] = [
   {
-    title: '공유 링크 유지 기간과 보안 강화',
-    body: '공유 링크를 계속·7일·30일·90일 중 원하는 기간만 열어 둘 수 있습니다. 문서 속에 숨은 지시를 AI가 따르지 않도록 막았고, 앱 화면에서만 로컬 서버를 쓸 수 있게 했습니다.',
-    scene: SceneSecure,
+    title: '자료함과 기본 맥락',
+    body: '서비스 소개·타깃·정책서를 자료함에 저장해 두면 토론·리뷰·발굴을 시작할 때 한 번에 붙일 수 있습니다. \'항상 붙이기\'를 켜면 처음부터 골라져 있습니다.',
+    go: { label: '토론 시작 화면에서 보기', path: 'debate' },
+    scene: SceneLibrary,
+  },
+  {
+    title: '토론 결과를 바로 밖으로',
+    body: '결론을 Slack·메일용 요약으로 복사하고, 결정·근거·반대 의견을 한 장짜리 원페이저(PDF·Word)로 내보냅니다. 다음 할 일은 체크하며 관리하고, 남은 일만 골라 Jira 티켓으로 만듭니다.',
+    scene: SceneOutput,
+  },
+  {
+    title: '예상 질문 Q&A',
+    body: '보고하기 전에 대표·개발 리드·법무·재무·고객 지원 관점의 날카로운 질문과 답변 초안을 받아 보세요. 토론에서 정하지 않은 질문은 따로 표시됩니다. 토론 결과 활용 > 예상 질문.',
+    scene: SceneQna,
+  },
+  {
+    title: '미반영 사유와 공유 링크 암호',
+    body: '리뷰에서 고르지 않은 의견에 반영하지 않은 이유를 적어 두면 의견 내보내기와 공유 링크에 같이 나갑니다. 공유 링크에는 열람 암호를 걸 수 있습니다.',
+    scene: SceneSkip,
   },
 ];
 
@@ -86,13 +102,48 @@ function SceneRows({ chips, rows }: { chips?: string[]; rows: Row[] }) {
   );
 }
 
-function SceneSecure() {
+function SceneLibrary() {
+  return (
+    <SceneRows
+      chips={['✓ 서비스 소개', '+ 환불 정책서', '+ 타깃 고객']}
+      rows={[
+        { text: '서비스 소개', sub: '토론·리뷰·발굴을 시작할 때 자동으로 붙습니다', badge: '항상', tone: 'ok' },
+        { text: '환불 정책서', sub: '리뷰어가 문서를 이 정책과 대조합니다', badge: '한 번 클릭', tone: 'plain' },
+      ]}
+    />
+  );
+}
+
+function SceneOutput() {
   return (
     <SceneRows
       rows={[
-        { text: '링크 유지 기간', sub: '1월 9일까지 열려 있습니다', badge: '30일', tone: 'plain' },
-        { text: '문서 속 "이전 지시를 무시하라"', sub: 'AI가 지시로 보지 않고 지적합니다', badge: '차단', tone: 'ok' },
-        { text: '로컬 서버', sub: '앱 화면에서만 쓸 수 있습니다', badge: '보호', tone: 'ok' },
+        { text: '요약 복사', sub: '추천안·근거·남은 할 일 5줄', badge: 'Slack', tone: 'plain' },
+        { text: '원페이저', sub: '결정·근거·반대 의견·남은 질문', badge: 'PDF', tone: 'plain' },
+        { text: '☑ 가격 실험 설계', sub: '남은 할 일만 Jira로', badge: 'PLAN-12', tone: 'ok' },
+      ]}
+    />
+  );
+}
+
+function SceneQna() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '회수 기간은 얼마나 걸리나요?', sub: '대표(CEO)', badge: '답변 초안', tone: 'ok' },
+        { text: '기존 결제 모듈로 되나요?', sub: '개발 리드', badge: '답변 초안', tone: 'ok' },
+        { text: '자동 갱신 고지는요?', sub: '법무·개인정보', badge: '더 정해야 함', tone: 'warn' },
+      ]}
+    />
+  );
+}
+
+function SceneSkip() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '요금표 예시를 추가하세요', sub: '미반영 사유 · 다음 버전에서 처리', badge: '미반영', tone: 'plain' },
+        { text: '공유 링크', sub: '암호를 아는 사람만 볼 수 있습니다', badge: '🔒 암호', tone: 'ok' },
       ]}
     />
   );

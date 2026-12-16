@@ -53,7 +53,20 @@ function savedName() {
 }
 
 // 공유 보기 화면: 의견 목록 + 남기기. about: 어디에 대한 의견인지 고르는 목록 (첫 항목은 '전체')
-export function ShareCommentBox({ token, comments, onAdded, about }: { token: string; comments: ShareComment[]; onAdded: (c: ShareComment) => void; about: string[] }) {
+export function ShareCommentBox({
+  token,
+  password = null,
+  comments,
+  onAdded,
+  about,
+}: {
+  token: string;
+  // 열람 암호가 걸린 기록이면 의견을 남길 때도 보낸다
+  password?: string | null;
+  comments: ShareComment[];
+  onAdded: (c: ShareComment) => void;
+  about: string[];
+}) {
   const [name, setName] = useState(savedName);
   const [text, setText] = useState('');
   const [target, setTarget] = useState('');
@@ -67,7 +80,7 @@ export function ShareCommentBox({ token, comments, onAdded, about }: { token: st
     try {
       const res = await fetch(`/api/shares/${token}/comments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(password ? { 'X-Share-Password': encodeURIComponent(password) } : {}) },
         body: JSON.stringify({ name: name.trim(), text: text.trim(), about: target || null }),
       });
       const data = (await res.json().catch(() => ({}))) as { comment?: ShareComment; error?: string };

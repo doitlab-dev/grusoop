@@ -866,8 +866,11 @@ button.rail-item {
   opacity: 1;
 }
 
+/* 메뉴(⋯)가 보이는 동안은 AI 아이콘을 숨긴다. 메뉴를 연 채 마우스를 메뉴 항목(삭제 등)으로 옮기면
+   행에서 hover가 풀려도 ⋯ 버튼은 남아 있어서, 열린 상태도 같이 본다 */
 .side-item:hover .side-agents,
-.side-item:has(.side-row-menu:focus-within) .side-agents {
+.side-item:has(.side-row-menu:focus-within) .side-agents,
+.side-item:has(.side-row-menu [aria-expanded='true']) .side-agents {
   visibility: hidden;
 }
 
@@ -2598,6 +2601,15 @@ button.side-link {
 .share-comment-form {
   padding-top: 4px;
 }
+.share-dialog-body {
+  /* Dialog 기본 최대 높이(75dvh)에서 제목줄을 뺀 만큼만 쓰고 넘치면 스크롤 */
+  max-height: calc(75dvh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: -4px;
+  padding-inline: 4px;
+}
+
 .share-comments-scroll {
   max-height: 260px;
   overflow-y: auto;
@@ -2658,3 +2670,52 @@ button.side-link {
 .sc-badge.warn { background: #fef3c7; color: #b45309; }
 .sc-badge.bad { background: #fee2e2; color: #b91c1c; }
 .sc-badge.plain { background: #f4f4f5; color: #27272a; }
+
+/* 토론 '다음 할 일' 체크리스트 */
+.action-done label,
+.action-done span {
+  color: #8a8f98;
+  text-decoration: line-through;
+}
+
+.action-ticket {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #eef2ff;
+  color: #3b4fd8;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+/* 리뷰: 고르지 않은 의견의 '+ 미반영 사유' */
+.skip-note-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #6b7280;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.skip-note-btn:hover {
+  color: #111111;
+  text-decoration: underline;
+}
+
+/* 자료함 칩 (시작 화면) */
+.lib-chip {
+  padding: 3px 10px;
+  border: 1px solid #e2e4e8;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #3f4249;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lib-chip[aria-pressed='true'] {
+  border-color: #1eae5e;
+  background: #e9f8ef;
+  color: #11673a;
+}

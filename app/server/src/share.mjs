@@ -83,6 +83,8 @@ const statusOf = (entry) => {
     link: open ? `${SHARE_URL}/s/${entry.token}` : null,
     updatedAt: open ? (entry.updatedAt ?? null) : null,
     expiresAt: open ? (entry.expiresAt ?? null) : null,
+    // 열람 암호가 걸려 있는지 (암호 자체는 이 PC에도 남기지 않는다)
+    locked: open ? Boolean(entry.locked) : false,
   };
 };
 
@@ -92,30 +94,47 @@ export async function shareStatus(id) {
 
 // access: 'link'면 snapshot을 올리고 링크를 연다(처음이면 만든다). 'private'면 공유 서버의 내용을 지워 링크를 닫는다.
 // expiresInDays: 링크 유지 기간(null이면 계속, 7·30·90일). 주지 않으면 지금 기간을 그대로 둔다.
-export function setShare(id, access, snapshot, expiresInDays) {
+// password: 열람 암호(4~64자). null이면 해제, 주지 않으면 그대로.
+export function setShare(id, access, snapshot, expiresInDays, password) {
   if (expiresInDays !== undefined && expiresInDays !== null && !EXPIRY_DAYS.includes(expiresInDays)) {
     return Promise.reject(new Error('링크 유지 기간은 계속, 7일, 30일, 90일 중에 고르세요.'));
   }
-  return oneAtATime(id, () => applyShare(id, access, snapshot, expiresInDays));
+  if (password !== undefined && password !== null && (typeof password !== 'string' || password.normalize('NFC').length < 4 || password.normalize('NFC').length > 64)) {
+    return Promise.reject(new Error('암호는 4~64자로 정하세요.'));
+  }
+  return oneAtATime(id, () => applyShare(id, access, snapshot, expiresInDays, password));
 }
 
-async function applyShare(id, access, snapshot, expiresInDays) {
+async function applyShare(id, access, snapshot, expiresInDays, password) {
   const all = await readAll();
   let entry = all[id];
   if (access === 'link') {
-    const body = { ...snapshotOf(snapshot), ...(expiresInDays !== undefined ? { expiresInDays } : {}) };
+    const body = { ...snapshotOf(snapshot), ...(expiresInDays !== undefined ? { expiresInDays } : {}), ...(password !== undefined ? { password } : {}) };
     let done = null;
+    // 암호가 걸려 있던 링크를 암호 없이 다시 올리다가 공유 서버에서 암호가 사라졌으면(만료·403 등) 풀린 채로 두지 않는다
+    const keepLock = password === undefined && entry?.access === 'link' && Boolean(entry.locked);
+    const lockLost = async () => {
+      const closed = { ...entry, access: 'private', updatedAt: null, expiresAt: null, locked: false };
+      await updateFile((latest) => {
+        latest[id] = closed;
+      });
+      throw new Error('열람 암호가 걸린 링크였는데 공유 서버에서 암호가 사라져 링크를 닫았습니다. 암호를 다시 정해 링크를 여세요.');
+    };
     if (entry?.token) {
       // 유지 기간이 지나고 오래되면 공유 서버가 수정 키까지 지운다(403). 그때는 새 링크를 만든다.
-      done = await call('PUT', `/api/shares/${entry.token}`, { key: entry.key, body }).catch((err) => {
+      // keepLock: 공유 서버에 암호가 없으면 올리지 말고 409로 거절하라는 뜻 (암호 없이 잠깐이라도 공개되지 않게)
+      done = await call('PUT', `/api/shares/${entry.token}`, { key: entry.key, body: keepLock ? { ...body, keepLock: true } : body }).catch((err) => {
         if (err.status === 403) return null;
+        if (err.status === 409 && keepLock) return 'lock-lost';
         throw err;
       });
-      if (done) entry = { ...entry, access: 'link', updatedAt: done.updatedAt, expiresAt: done.expiresAt ?? null };
+      if (done === 'lock-lost') await lockLost();
+      if (done) entry = { ...entry, access: 'link', updatedAt: done.updatedAt, expiresAt: done.expiresAt ?? null, locked: Boolean(done.locked) };
     }
+    if (!done && keepLock) await lockLost();
     if (!done) {
-      const { token, key, updatedAt, expiresAt = null } = await call('POST', '/api/shares', { body });
-      entry = { token, key, access: 'link', updatedAt, expiresAt };
+      const { token, key, updatedAt, expiresAt = null, locked = false } = await call('POST', '/api/shares', { body });
+      entry = { token, key, access: 'link', updatedAt, expiresAt, locked };
     }
   } else if (access === 'private') {
     if (!entry) return statusOf(null);
@@ -125,7 +144,7 @@ async function applyShare(id, access, snapshot, expiresInDays) {
         if (err.status !== 403 && err.status !== 404) throw err;
       });
     }
-    entry = { ...entry, access: 'private', updatedAt: null, expiresAt: null };
+    entry = { ...entry, access: 'private', updatedAt: null, expiresAt: null, locked: false };
   } else {
     throw new Error('공유 범위는 나만 또는 링크가 있는 모든 사용자 중에 고르세요.');
   }
@@ -140,7 +159,8 @@ async function applyShare(id, access, snapshot, expiresInDays) {
 export async function shareComments(id) {
   const entry = (await readAll())[id];
   if (entry?.access !== 'link' || !entry.token || expired(entry)) return [];
-  const { comments } = await call('GET', `/api/shares/${entry.token}/comments`);
+  // 암호가 걸린 링크도 공유한 사람은 수정 키로 의견을 본다
+  const { comments } = await call('GET', `/api/shares/${entry.token}/comments`, { key: entry.key });
   return Array.isArray(comments) ? comments : [];
 }
 

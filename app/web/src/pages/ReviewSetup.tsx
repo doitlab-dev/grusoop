@@ -17,6 +17,7 @@ import { desktop } from '../desktop';
 import { Shell } from '../components/Shell';
 import { SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
 import { AttachBar, LinkImport } from '../components/Attachments';
+import { LibraryPicker, useLibrary } from '../components/Library';
 import { useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
 import { PresetBar, presetSeats } from '../components/PresetBar';
@@ -50,6 +51,7 @@ export function ReviewSetup() {
   const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
   const [templateName, setTemplateName] = useState<string | null>(null);
   const [request, setRequest] = useState('');
+  const lib = useLibrary();
   const [seats, setSeats] = useState<Seat[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [presetNote, setPresetNote] = useState<string | null>(null);
@@ -139,6 +141,8 @@ export function ReviewSetup() {
         docName,
         docText,
         request,
+        // 자료함에서 고른 자료: 리뷰어가 문서를 이 자료와 대조한다
+        context: lib.context,
         reviewers: labelSeats(seats, name),
         images: await toUploads(images),
         divide,
@@ -219,6 +223,7 @@ export function ReviewSetup() {
         </VStack>
 
         <AttachBar label="화면 시안·이미지" images={images} onImages={setImages} seats={seats} />
+        <LibraryPicker lib={lib} limit={40000} />
 
         <VStack gap={3}>
           {templates.length > 0 && (

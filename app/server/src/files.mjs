@@ -181,7 +181,17 @@ export async function markdownToDocx(markdown) {
 }
 
 // 리뷰 의견 목록을 판정별 표로 만든 Word 문서
-export async function reviewItemsToDocx({ docName, reviewers = [], items = [] }) {
+// applied: 반영한 의견 id 목록 (수정본을 만든 뒤에만 있다), skipNotes: 의견 id → 미반영 사유
+export async function reviewItemsToDocx({ docName, reviewers = [], items = [], applied = null, skipNotes = {} }) {
+  const appliedSet = Array.isArray(applied) ? new Set(applied) : null;
+  const notes = skipNotes && typeof skipNotes === 'object' ? skipNotes : {};
+  const withStatus = Boolean(appliedSet) || Object.keys(notes).length > 0;
+  const statusOf = (it) => {
+    const note = Object.hasOwn(notes, it.id) && typeof notes[it.id] === 'string' ? notes[it.id] : '';
+    // 수정본 전에는 사유를 적은 의견만 '미반영'으로 적는다 (나머지는 아직 정하지 않음)
+    if (!appliedSet) return note ? `미반영 — ${note}` : '';
+    return appliedSet.has(it.id) ? '반영' : `미반영${note ? ` — ${note}` : ''}`;
+  };
   const who = (key) => {
     const r = reviewers.find((x) => x.key === key);
     return r ? `${r.label}${r.persona?.name ? ` · ${r.persona.name}` : ''}` : key;
@@ -192,12 +202,20 @@ export async function reviewItemsToDocx({ docName, reviewers = [], items = [] })
       ...(fill && { shading: { type: ShadingType.CLEAR, color: 'auto', fill } }),
       children: [new Paragraph({ children: [new TextRun({ text: String(text ?? ''), bold, size: 19 })] })],
     });
-  const COLS = [
-    ['위치', 18],
-    ['의견', 52],
-    ['낸 AI', 18],
-    ['공통 지적', 12],
-  ];
+  const COLS = withStatus
+    ? [
+        ['위치', 14],
+        ['의견', 40],
+        ['낸 AI', 14],
+        ['공통 지적', 8],
+        ['반영 여부 · 사유', 24],
+      ]
+    : [
+        ['위치', 18],
+        ['의견', 52],
+        ['낸 AI', 18],
+        ['공통 지적', 12],
+      ];
   const children = [
     new Paragraph({ text: `${docName} 리뷰 의견`, heading: HeadingLevel.HEADING_1 }),
     new Paragraph({ text: `리뷰어 ${reviewers.length}명 · 의견 ${items.length}개 · ${new Date().toLocaleDateString('ko-KR')}` }),
@@ -214,7 +232,13 @@ export async function reviewItemsToDocx({ docName, reviewers = [], items = [] })
           ...group.map(
             (it) =>
               new TableRow({
-                children: [cell(it.location || '전체', { width: 18 }), cell(it.text, { width: 52 }), cell(who(it.reviewer), { width: 18 }), cell(it.common ? '공통' : '', { width: 12 })],
+                children: [
+                  cell(it.location || '전체', { width: COLS[0][1] }),
+                  cell(it.text, { width: COLS[1][1] }),
+                  cell(who(it.reviewer), { width: COLS[2][1] }),
+                  cell(it.common ? '공통' : '', { width: COLS[3][1] }),
+                  ...(withStatus ? [cell(statusOf(it), { width: COLS[4][1] })] : []),
+                ],
               }),
           ),
         ],

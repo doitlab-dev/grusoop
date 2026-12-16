@@ -18,6 +18,8 @@ export interface SharedRecord extends ShareSnapshot {
   updatedAt: string;
   // 링크 유지 기간이 끝나는 때 (없으면 닫을 때까지 열려 있다)
   expiresAt?: string | null;
+  // 열람 암호가 걸려 있는지
+  locked?: boolean;
 }
 
 // 링크 유지 기간(일). null이면 닫을 때까지 계속
@@ -38,4 +40,6 @@ export interface ShareStatus {
   link: string | null;
   updatedAt: string | null;
   expiresAt?: string | null;
+  // 열람 암호가 걸려 있는지
+  locked?: boolean;
 }

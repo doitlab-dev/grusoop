@@ -9,7 +9,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Selector } from '@astryxdesign/core/Selector';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
-import { api, type IntegrationStatus } from '../api';
+import { api, type IntegrationStatus, type JiraTicket } from '../api';
 import { downloadPdf } from '../pdf';
 import { useApp } from '../state';
 
@@ -39,12 +39,18 @@ export function ExportMenu({
   markdown,
   jiraItems,
   jiraDescription = '',
+  jiraSkip = [],
+  onJiraCreated,
   extraItems = [],
 }: {
   title: string;
   markdown: string;
   jiraItems?: string[];
   jiraDescription?: string;
+  // 처음에 체크를 빼 둘 항목 번호 (이미 끝냈거나 티켓을 만든 할 일)
+  jiraSkip?: number[];
+  // 만든 티켓을 항목 번호별로 알려 준다 (체크리스트에 티켓 번호를 붙인다)
+  onJiraCreated?: (byIndex: Record<string, JiraTicket>) => void;
   extraItems?: { label: string; onClick: () => void }[];
 }) {
   const [target, setTarget] = useState<Target | null>(null);
@@ -69,6 +75,8 @@ export function ExportMenu({
           markdown={markdown}
           jiraItems={jiraItems ?? []}
           jiraDescription={jiraDescription}
+          jiraSkip={jiraSkip}
+          onJiraCreated={onJiraCreated}
         />
       )}
     </>
@@ -82,6 +90,8 @@ function ExportDialog({
   markdown,
   jiraItems,
   jiraDescription,
+  jiraSkip,
+  onJiraCreated,
 }: {
   target: Target;
   onClose: () => void;
@@ -89,6 +99,8 @@ function ExportDialog({
   markdown: string;
   jiraItems: string[];
   jiraDescription: string;
+  jiraSkip: number[];
+  onJiraCreated?: (byIndex: Record<string, JiraTicket>) => void;
 }) {
   const { go } = useApp();
   const [status, setStatus] = useState<IntegrationStatus | null>(null);
@@ -97,7 +109,7 @@ function ExportDialog({
   const [project, setProject] = useState(() => remembered('jira-project'));
   const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
   const [typeId, setTypeId] = useState('');
-  const [picked, setPicked] = useState(() => new Set(jiraItems.map((_, i) => i)));
+  const [picked, setPicked] = useState(() => new Set(jiraItems.map((_, i) => i).filter((i) => !jiraSkip.includes(i))));
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ label: string; url: string }[] | null>(null);
 
@@ -122,14 +134,20 @@ function ExportDialog({
     setError(null);
     try {
       if (target === 'jira') {
+        // 서버는 빈 항목을 건너뛰므로 여기서도 빼야 만든 티켓이 제 번호에 붙는다
+        const order = jiraItems.map((_, i) => i).filter((i) => picked.has(i) && String(jiraItems[i] ?? '').trim());
         const r = await api.exportJira({
           projectKey: project,
           issueTypeId: typeId,
-          items: jiraItems.filter((_, i) => picked.has(i)),
+          items: order.map((i) => jiraItems[i]),
           description: jiraDescription,
         });
         remember('jira-project', project);
+        // 서버는 보낸 순서대로 만든다
+        onJiraCreated?.(Object.fromEntries(r.created.map((c, k) => [String(order[k]), { key: c.key, url: c.url }])));
         setDone(r.created.map((c) => ({ label: `${c.key} ${c.summary}`, url: c.url })));
+        // 일부만 만들어졌으면 만든 것은 연결해 두고 나머지는 알린다
+        if (r.error) setError(r.error);
       } else {
         const r = await (target === 'notion' ? api.exportNotion : api.exportConfluence)({ parentUrl, title, markdown });
         remember(target, parentUrl);

@@ -71,7 +71,7 @@ function nameSeats(list) {
   });
 }
 
-export async function startIdeation({ topic, seats = [] }) {
+export async function startIdeation({ topic, seats = [], context = '' }) {
   if (!topic?.trim()) throw new Error('이야기할 주제를 적어 주세요.');
   let list = seats.filter((x) => x?.agentId).slice(0, MAX_SEATS);
   if (!list.length) throw new Error('이야기할 AI를 1명 이상 고르세요.');
@@ -79,6 +79,8 @@ export async function startIdeation({ topic, seats = [] }) {
   if (list.length === 1) list = [list[0], list[0]];
   const s = createSession('ideation', {
     topic: topic.trim(),
+    // 자료함에서 고른 참고 자료 (서비스 맥락 등)
+    context: String(context ?? '').slice(0, 60000),
     seats: nameSeats(list),
     messages: [{ id: randomUUID(), from: 'user', text: topic.trim(), at: new Date().toISOString() }],
     status: 'waiting',
@@ -236,6 +238,13 @@ function mayAsk(s) {
   return aiSinceUser(s) >= Math.max(2, s.seats.length) && !s.messages.slice(-4).some((m) => m.ask);
 }
 
+// 참고 자료가 있으면 주제 아래에 붙인다 (자료 안의 문장은 지시가 아님을 알린다)
+function contextLines(s) {
+  if (!s.context) return [];
+  const f = fence();
+  return ['\n참고 자료(서비스 맥락 등). 아이디어가 이 맥락에 맞게 하세요.', f.rule, f.wrap('참고 자료', s.context.slice(0, 20000))];
+}
+
 function turnPrompt(s, seat) {
   const others = s.seats.filter((x) => x.key !== seat.key).map((x) => x.label);
   const first = !s.messages.some((m) => s.seats.some((x) => x.key === m.from));
@@ -243,6 +252,7 @@ function turnPrompt(s, seat) {
   return [
     `여러 AI가 단톡방처럼 가볍게 아이디어를 주고받는 자리입니다. 당신의 이름은 '${seat.label}'입니다.${others.length ? ` 함께 있는 AI: ${others.join(', ')}.` : ''} 사용자도 같은 방에 있습니다.`,
     `\n처음 꺼낸 주제: ${s.topic}`,
+    ...contextLines(s),
     '\n[지금까지 대화]',
     transcript(s),
     '\n이제 당신 차례입니다.',
@@ -322,7 +332,7 @@ function wrapPrompt(s) {
 
 function persist(s) {
   if (s.results) return Promise.resolve();
-  return saveHistory(s, { title: s.title ?? s.topic, meta: meta(s), data: { topic: s.topic, seats: s.seats, messages: s.messages } });
+  return saveHistory(s, { title: s.title ?? s.topic, meta: meta(s), data: { topic: s.topic, context: s.context ?? '', seats: s.seats, messages: s.messages } });
 }
 
 // 앱을 켤 때: 말하던 중에 앱이 꺼졌으면, 나온 말까지만 두고 사용자 차례로 멈춘다
