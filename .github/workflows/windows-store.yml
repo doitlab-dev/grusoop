@@ -1,0 +1,57 @@
+# Microsoft Store 패키지(MSIX/.appx) 만들기. Store 패키지는 Windows 도구(makeappx)로만 만들 수 있어 GitHub의 Windows 서버에서 만든다.
+# 쓰는 법: GitHub > Actions > "Windows Store 패키지" > Run workflow. 끝나면 이 저장소의 초안 릴리스 "Store <버전>"에서
+# Grusoop-<버전>-store-x64.appx, -arm64.appx를 받아(gh release download store-<버전>) Partner Center의 Packages에 올린다.
+# (Actions 결과물 저장 용량이 차서 올리지 못한 적이 있어 초안 릴리스에 올린다. 초안은 공개되지 않는다.)
+name: Windows Store 패키지
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appx:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            app/web/package-lock.json
+            app/server/package-lock.json
+            app/desktop/package-lock.json
+
+      - name: 데스크톱 앱 패키지 설치
+        working-directory: app/desktop
+        run: npm ci
+
+      - name: Store 패키지 만들기
+        working-directory: app/desktop
+        run: npm run dist:store
+
+      - name: 결과 파일 올리기 (초안 릴리스)
+        working-directory: app/desktop
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          gh release view "store-$v" >/dev/null 2>&1 || gh release create "store-$v" --draft --title "Store $v" --notes "Microsoft Store 패키지 (Partner Center 업로드용)" --target "$GITHUB_SHA"
+          gh release upload "store-$v" release/store/*.appx --clobber
+
+      - name: 실패하면 패키지 설정 파일 올리기 (원인 확인용)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appx-debug
+          path: |
+            app/desktop/release/store/__appx-*/AppxManifest.xml
+            app/desktop/release/store/__appx-*/mapping.txt
+            app/desktop/release/store/builder-debug.yml
+          if-no-files-found: ignore
+          retention-days: 3
