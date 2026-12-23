@@ -12,7 +12,7 @@ import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debat
 import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
 import { busyIdeations, continueIdeation, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, sayIdeation, startIdeation, stopIdeation, wrapIdeation } from './ideation.mjs';
-import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
+import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, testIntegration, updateIntegrations } from './integrations.mjs';
 import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck, setSkipNote, importAndCheck } from './review.mjs';
 import { decideConflict, findConflicts, runSimulation, simToItems, stopExtras, suggestCases } from './reviewExtras.mjs';
 import { deleteShareComment, forgetShare, setShare, shareComments, shareStatus } from './share.mjs';
@@ -147,6 +147,7 @@ app.get('/api/images/:sid/:file', (req, res) => {
 // 업무 도구 연동 (Confluence, Jira, Notion)
 app.get('/api/integrations', wrap(async (_req, res) => res.json(await integrationStatus())));
 app.put('/api/integrations', wrap(async (req, res) => res.json(await updateIntegrations(req.body ?? {}))));
+app.post('/api/integrations/test', wrap(async (req, res) => res.json(await testIntegration(req.body?.kind))));
 app.get('/api/integrations/jira/issuetypes', wrap(async (req, res) => res.json(await jiraIssueTypes(req.query.project))));
 app.post('/api/import/url', wrap(async (req, res) => res.json(await importFromUrl(req.body?.url))));
 app.post('/api/export/confluence', wrap(async (req, res) => res.json(await exportConfluence(req.body ?? {}))));

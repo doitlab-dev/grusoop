@@ -28,7 +28,6 @@ import { useMediaQuery } from '@astryxdesign/core/hooks';
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
-  AtSymbolIcon,
   BellIcon,
   ChartBarIcon,
   ChevronRightIcon,
@@ -38,7 +37,6 @@ import {
   DocumentDuplicateIcon,
   DocumentTextIcon,
   FolderIcon,
-  GlobeAltIcon,
   KeyIcon,
   MagnifyingGlassIcon,
   PlusIcon,
@@ -47,7 +45,7 @@ import {
   UserGroupIcon,
   UserIcon,
 } from '@heroicons/react/24/outline';
-import { api, chooseFolder, type Agent, type AgentView, type IntegrationStatus, type Persona, type Role, type Seat, type Template, type Usage } from '../api';
+import { api, chooseFolder, type Agent, type AgentView, type Persona, type Role, type Seat, type Template, type Usage } from '../api';
 import { useApp, usableAgents } from '../state';
 import { usePref } from '../prefs';
 import { AgentIcon } from './AgentIcon';
@@ -55,6 +53,7 @@ import { AgentModelPicker } from './SeatPicker';
 import type { PanelId } from '../settings';
 import { LoginDialog } from './LoginDialog';
 import { CliUpdateSettings } from './CliUpdates';
+import { IntegrationsPanel } from './Integrations';
 import { useUpdateCheck } from './Update';
 
 
@@ -120,8 +119,8 @@ const SEARCHABLE: { title: string; description: string; panel: PanelId; icon: Ic
   { title: '관점 추가', description: '참가자·리뷰어에게 줄 새 관점', panel: 'personas', icon: UserGroupIcon, keywords: 'perspective' },
   { title: '페르소나 추가', description: 'CEO, PM, 보안 전문가처럼 역할과 성향', panel: 'roles', icon: UserIcon, keywords: '페르소나 persona 역할 직무' },
   { title: '리뷰 요청 템플릿', description: '저장한 템플릿 지우기', panel: 'templates', icon: DocumentDuplicateIcon },
-  { title: 'Confluence · Jira', description: 'Atlassian 주소, 이메일, API 토큰', panel: 'integrations', icon: PuzzlePieceIcon, keywords: 'atlassian 토큰 티켓' },
-  { title: 'Notion', description: '내부 통합 토큰', panel: 'integrations', icon: PuzzlePieceIcon },
+  { title: 'Confluence · Jira', description: 'API 토큰 만드는 법, 연결 확인', panel: 'integrations', icon: PuzzlePieceIcon, keywords: 'atlassian 주소 이메일 티켓 컨플루언스 지라 위키' },
+  { title: 'Notion', description: '토큰 만드는 법, 페이지에 연결 추가, 연결 확인', panel: 'integrations', icon: PuzzlePieceIcon, keywords: '노션 통합 connections' },
   { title: '데스크톱 알림', description: '토론이 끝나거나 의견을 고를 차례에 알림', panel: 'app', icon: BellIcon, keywords: 'dock 배지' },
   { title: '단축키', description: '빠른 이동 ⌘K, 설정 열기 ⌘,', panel: 'app', icon: CommandLineIcon },
   { title: '업데이트 확인', description: '지금 버전과 새 버전 확인', panel: 'app', icon: ArrowPathIcon, keywords: '버전 version update 최신' },
@@ -214,8 +213,6 @@ export function ActionRow({ children }: { children: ReactNode }) {
     </div>
   );
 }
-
-const CONTROL_WIDTH = 240;
 
 /* ------------------------------------------------------------------ *
  * 패널 내용
@@ -907,89 +904,6 @@ function TemplatesPanel() {
       </SettingsCard>
 
       {error && <Banner status="error" title="저장하지 못했습니다" description={error} />}
-    </VStack>
-  );
-}
-
-function IntegrationsPanel() {
-  const [status, setStatus] = useState<IntegrationStatus | null>(null);
-  const [site, setSite] = useState('');
-  const [email, setEmail] = useState('');
-  const [atlToken, setAtlToken] = useState('');
-  const [notionToken, setNotionToken] = useState('');
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-
-  useEffect(() => {
-    api.integrations().then((s) => {
-      setStatus(s);
-      setSite(s.atlassian?.site ?? '');
-      setEmail(s.atlassian?.email ?? '');
-    });
-  }, []);
-
-  async function save(body: unknown, label: string) {
-    setMessage(null);
-    try {
-      setStatus(await api.saveIntegrations(body));
-      setAtlToken('');
-      setNotionToken('');
-      setMessage({ ok: true, text: label });
-    } catch (e) {
-      setMessage({ ok: false, text: errorText(e) });
-    }
-  }
-
-  const connected = <Token label="연결됨" size="sm" color="green" />;
-  return (
-    <VStack gap={5}>
-      <SettingsCard title="Confluence · Jira">
-        <SettingsRow
-          title="Atlassian 주소"
-          titleAccessory={status?.atlassian ? connected : undefined}
-          icon={GlobeAltIcon}
-          control={<TextInput label="Atlassian 주소" isLabelHidden size="sm" width={CONTROL_WIDTH} value={site} onChange={setSite} placeholder="https://팀이름.atlassian.net" />}
-        />
-        <SettingsRow
-          title="계정 이메일"
-          icon={AtSymbolIcon}
-          control={<TextInput label="Atlassian 계정 이메일" isLabelHidden size="sm" width={CONTROL_WIDTH} type="email" value={email} onChange={setEmail} />}
-        />
-        <SettingsRow
-          title="API 토큰"
-          icon={KeyIcon}
-          description="id.atlassian.com → 보안 → API 토큰에서 만듭니다."
-          control={
-            <TextInput label="Atlassian API 토큰" isLabelHidden size="sm" width={CONTROL_WIDTH} type="password" value={atlToken} onChange={setAtlToken} placeholder={status?.atlassian ? '바꿀 때만 입력' : ''} />
-          }
-        />
-        <ActionRow>
-          <Button
-            label={status?.atlassian ? '저장' : '연결'}
-            variant="primary"
-            size="sm"
-            isDisabled={!site.trim() || !email.trim() || (!atlToken.trim() && !status?.atlassian)}
-            clickAction={() => save({ atlassian: { site, email, token: atlToken } }, 'Atlassian에 연결했습니다.')}
-          />
-          {status?.atlassian && <Button label="연결 끊기" variant="ghost" size="sm" clickAction={() => save({ atlassian: null }, 'Atlassian 연결을 끊었습니다.')} />}
-        </ActionRow>
-      </SettingsCard>
-
-      <SettingsCard title="Notion">
-        <SettingsRow
-          title="내부 통합 토큰"
-          titleAccessory={status?.notion ? connected : undefined}
-          icon={KeyIcon}
-          description="notion.so/my-integrations에서 만들고, 쓸 페이지의 연결(Connections)에 그 통합을 추가하세요."
-          control={
-            <TextInput label="Notion 내부 통합 토큰" isLabelHidden size="sm" width={CONTROL_WIDTH} type="password" value={notionToken} onChange={setNotionToken} placeholder={status?.notion ? '바꿀 때만 입력' : 'ntn_…'} />
-          }
-        />
-        <ActionRow>
-          <Button label={status?.notion ? '저장' : '연결'} variant="primary" size="sm" isDisabled={!notionToken.trim()} clickAction={() => save({ notion: { token: notionToken } }, 'Notion에 연결했습니다.')} />
-          {status?.notion && <Button label="연결 끊기" variant="ghost" size="sm" clickAction={() => save({ notion: null }, 'Notion 연결을 끊었습니다.')} />}
-        </ActionRow>
-      </SettingsCard>
-      {message && <Banner status={message.ok ? 'success' : 'error'} title={message.text} isDismissable onDismiss={() => setMessage(null)} />}
     </VStack>
   );
 }

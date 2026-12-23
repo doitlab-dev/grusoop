@@ -7,11 +7,21 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.5.0';
+export const WHATS_NEW_VERSION = '0.5.1';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
-const SLIDES: Slide[] = [
+const NEW_SLIDES: Slide[] = [
+  {
+    title: '업무 도구 연결이 쉬워졌습니다',
+    body: 'Confluence·Jira·Notion마다 무엇을 할 수 있는지와 연결 상태를 보여 주고, 토큰 만드는 순서를 안내합니다. 새 주소로 바뀐 노션 링크를 가져오지 못하던 문제도 고쳤습니다.',
+    go: { label: '업무 도구 연동', path: 'settings/integrations' },
+    scene: SceneTools,
+  },
+];
+
+// 0.5.0 안내: 0.5.0을 건너뛰고 온 사람에게만 이어서 보여 준다
+const SLIDES_050: Slide[] = [
   {
     title: '적고 바로 시작하는 새 화면',
     body: '홈에서 하고 싶은 말을 적고 방식을 고르면 바로 시작합니다. 리뷰 의견은 문서 옆 여백에 달리고, 의견이 가리키는 문장이 색으로 표시됩니다.',
@@ -49,10 +59,12 @@ const SLIDES: Slide[] = [
   },
 ];
 
-export function WhatsNew({ onClose, onGo }: { onClose: () => void; onGo: (path: string) => void }) {
+export function WhatsNew({ seen, onClose, onGo }: { seen?: string; onClose: () => void; onGo: (path: string) => void }) {
   const [i, setI] = useState(0);
-  const slide = SLIDES[i];
-  const last = i === SLIDES.length - 1;
+  // 창이 떠 있는 동안에는 장수가 바뀌지 않게 처음 값으로 정한다
+  const [slides] = useState(() => (seen === '0.5.0' ? NEW_SLIDES : [...NEW_SLIDES, ...SLIDES_050]));
+  const slide = slides[i];
+  const last = i === slides.length - 1;
   const Scene = slide.scene;
   return (
     <Dialog isOpen onOpenChange={(o) => !o && onClose()} width={560} padding={0}>
@@ -64,14 +76,14 @@ export function WhatsNew({ onClose, onGo }: { onClose: () => void; onGo: (path: 
         <div className="wn-body">
           <VStack gap={2}>
             <Text type="supporting" color="secondary">
-              Grusoop {WHATS_NEW_VERSION} 새 기능 · {i + 1}/{SLIDES.length}
+              Grusoop {WHATS_NEW_VERSION} 새 기능 · {i + 1}/{slides.length}
             </Text>
             <Heading level={4}>{slide.title}</Heading>
             <Text color="secondary">{slide.body}</Text>
           </VStack>
           <HStack gap={2} align="center">
             <div className="wn-dots">
-              {SLIDES.map((s, j) => (
+              {slides.map((s, j) => (
                 <button key={s.title} type="button" aria-label={`${j + 1}번째 새 기능`} aria-current={i === j} onClick={() => setI(j)} />
               ))}
             </div>
@@ -113,6 +125,18 @@ function SceneRows({ chips, rows }: { chips?: string[]; rows: Row[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SceneTools() {
+  return (
+    <SceneRows
+      rows={[
+        { text: 'Confluence', sub: '페이지로 가져오고 내보내기', badge: '연결됨', tone: 'ok' },
+        { text: 'Jira', sub: '토론의 다음 할 일을 티켓으로', badge: '연결됨', tone: 'ok' },
+        { text: 'Notion', sub: '쓸 페이지에 연결을 추가하세요', badge: '페이지 연결 필요', tone: 'warn' },
+      ]}
+    />
   );
 }
 

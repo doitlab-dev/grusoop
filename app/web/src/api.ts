@@ -368,8 +368,9 @@ export interface UsageTokens {
 }
 
 export interface IntegrationStatus {
-  atlassian: { site: string; email: string } | null;
-  notion: { connected: boolean } | null;
+  // check: 마지막으로 접속해 본 결과. 예전 버전에서 연결했으면 없다. true 쓸 수 있음 · false 없음 · null 모름
+  atlassian: { site: string; email: string; check: { error?: string; account?: string; jira?: boolean | null; confluence?: boolean | null } | null } | null;
+  notion: { connected: boolean; check: { error?: string; account?: string; workspace?: string; pages?: boolean | null } | null } | null;
 }
 
 // CLI 실행 기록: 실행한 명령, AI의 생각, 실행 단계(명령 실행·출력·안내·오류 출력)
@@ -682,6 +683,7 @@ export const api = {
   integrations: () => request<IntegrationStatus>('/api/integrations'),
   saveIntegrations: (body: unknown) => request<IntegrationStatus>('/api/integrations', { method: 'PUT', body: JSON.stringify(body) }),
   importUrl: (url: string) => post<{ name: string; text: string; source: string }>('/api/import/url', { url }),
+  testIntegration: (kind: 'atlassian' | 'notion') => post<IntegrationStatus>('/api/integrations/test', { kind }),
   exportConfluence: (body: { parentUrl: string; title: string; markdown: string }) => post<{ url: string }>('/api/export/confluence', body),
   exportNotion: (body: { parentUrl: string; title: string; markdown: string }) => post<{ url: string }>('/api/export/notion', body),
   jiraIssueTypes: (project: string) => request<{ id: string; name: string }[]>(`/api/integrations/jira/issuetypes?project=${encodeURIComponent(project)}`),

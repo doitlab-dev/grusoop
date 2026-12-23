@@ -1,5 +1,5 @@
 // 결과를 업무 도구로 내보내기: Confluence·Notion 페이지, Jira 티켓. 파일 내보내기는 화면마다 extraItems로 붙인다.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
@@ -107,6 +107,7 @@ function ExportDialog({
   const [parentUrl, setParentUrl] = useState(() => remembered(target));
   const [title, setTitle] = useState(initialTitle);
   const [project, setProject] = useState(() => remembered('jira-project'));
+  const projectRef = useRef(project);
   const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
   const [typeId, setTypeId] = useState('');
   const [picked, setPicked] = useState(() => new Set(jiraItems.map((_, i) => i).filter((i) => !jiraSkip.includes(i))));
@@ -119,15 +120,35 @@ function ExportDialog({
 
   const configured = status && (target === 'notion' ? status.notion : status.atlassian);
 
+  // 지난번에 쓴 프로젝트가 있으면 이슈 유형까지 바로 불러온다
+  const ready = target === 'jira' && Boolean(configured);
+  useEffect(() => {
+    if (ready && project.trim()) loadTypes();
+    // 창을 열었을 때 한 번만 (프로젝트 키를 입력하는 동안에는 버튼으로 불러온다)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
   async function loadTypes() {
     setError(null);
+    const key = project.trim();
     try {
-      const list = await api.jiraIssueTypes(project);
+      const list = await api.jiraIssueTypes(key);
+      // 불러오는 사이에 프로젝트 키를 바꿨으면 버린다
+      if (key !== projectRef.current.trim()) return;
       setTypes(list);
-      setTypeId(list.find((t) => /task|작업/i.test(t.name))?.id ?? list[0]?.id ?? '');
+      const last = remembered(`jira-type.${key}`);
+      setTypeId((list.find((t) => t.id === last) ?? list.find((t) => /task|작업/i.test(t.name)) ?? list[0])?.id ?? '');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  // 이슈 유형은 프로젝트마다 다르므로 키를 바꾸면 다시 불러오게 비운다
+  function changeProject(v: string) {
+    projectRef.current = v.toUpperCase();
+    setProject(projectRef.current);
+    setTypes([]);
+    setTypeId('');
   }
 
   async function submit() {
@@ -142,7 +163,8 @@ function ExportDialog({
           items: order.map((i) => jiraItems[i]),
           description: jiraDescription,
         });
-        remember('jira-project', project);
+        remember('jira-project', project.trim());
+        remember(`jira-type.${project.trim()}`, typeId);
         // 서버는 보낸 순서대로 만든다
         onJiraCreated?.(Object.fromEntries(r.created.map((c, k) => [String(order[k]), { key: c.key, url: c.url }])));
         setDone(r.created.map((c) => ({ label: `${c.key} ${c.summary}`, url: c.url })));
@@ -194,7 +216,7 @@ function ExportDialog({
         ) : target === 'jira' ? (
           <>
             <HStack gap={2} align="end">
-              <TextInput label="Jira 프로젝트 키" value={project} onChange={(v) => setProject(v.toUpperCase())} onEnter={loadTypes} placeholder="예: PLAN" width="100%" />
+              <TextInput label="Jira 프로젝트 키" value={project} onChange={changeProject} onEnter={loadTypes} placeholder="예: PLAN" width="100%" />
               <Button label="이슈 유형 불러오기" variant="secondary" clickAction={loadTypes} isDisabled={!project.trim()} />
             </HStack>
             {types.length > 0 && <Selector label="이슈 유형" value={typeId} onChange={setTypeId} options={types.map((t) => ({ value: t.id, label: t.name }))} />}
@@ -224,7 +246,7 @@ function ExportDialog({
               description="이 페이지 아래에 새 페이지로 만듭니다"
               value={parentUrl}
               onChange={setParentUrl}
-              placeholder={target === 'notion' ? 'https://www.notion.so/…' : 'https://팀이름.atlassian.net/wiki/spaces/…/pages/…'}
+              placeholder={target === 'notion' ? 'https://app.notion.com/p/…' : 'https://팀이름.atlassian.net/wiki/spaces/…/pages/…'}
               width="100%"
             />
             <TextInput label="새 페이지 제목" value={title} onChange={setTitle} width="100%" />

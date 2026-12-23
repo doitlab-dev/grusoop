@@ -6,9 +6,75 @@ import { getIntegrations, saveIntegrations } from './store.mjs';
 export async function integrationStatus() {
   const c = await getIntegrations();
   return {
-    atlassian: c.atlassian ? { site: c.atlassian.site, email: c.atlassian.email } : null,
-    notion: c.notion ? { connected: true } : null,
+    atlassian: c.atlassian ? { site: c.atlassian.site, email: c.atlassian.email, check: c.atlassian.check ?? null } : null,
+    notion: c.notion ? { connected: true, check: c.notion.check ?? null } : null,
   };
+}
+
+const CHECK_TIMEOUT = 15_000;
+
+// 서비스 하나에 접속해 본다. ok: true 쓸 수 있음 · false 쓸 수 없음 · null 일시 오류라 모름
+async function probe(call, valid) {
+  try {
+    return { ok: Boolean(valid(await call())) };
+  } catch (err) {
+    if (err.network) throw err;
+    return { ok: !err.status || [401, 403, 404].includes(err.status) ? false : null, err };
+  }
+}
+
+// Atlassian 계정 하나로 Jira와 Confluence를 쓰지만 회사에 따라 하나만 있을 수 있어 따로 확인한다
+async function checkAtlassian(cfg) {
+  const init = () => ({ signal: AbortSignal.timeout(CHECK_TIMEOUT) });
+  let account = '';
+  const seen = (u) => {
+    if (!u?.accountId) return false;
+    account ||= u.displayName || u.publicName || '';
+    return true;
+  };
+  const [jira, confluence] = await Promise.all([
+    probe(() => atlassianFetch(cfg, '/rest/api/3/myself', init()), seen),
+    probe(() => atlassianFetch(cfg, '/wiki/rest/api/user/current', init()), seen),
+  ]);
+  if (!jira.ok && !confluence.ok) {
+    const errs = [jira.err, confluence.err].filter(Boolean);
+    if (errs.some((e) => e.status === 401)) throw errs.find((e) => e.status === 401);
+    if (errs.length && errs.every((e) => e.status === 404)) throw httpError('이 주소에서 Jira나 Confluence를 찾지 못했습니다. Atlassian 주소를 확인하세요.', 404);
+    throw errs[0] ?? httpError('Atlassian 계정을 확인하지 못했습니다. 주소와 이메일, 토큰을 확인하세요.', 401);
+  }
+  return { account, jira: jira.ok, confluence: confluence.ok };
+}
+
+async function checkNotion(cfg) {
+  const init = () => ({ signal: AbortSignal.timeout(CHECK_TIMEOUT) });
+  const me = await notionFetch(cfg, '/users/me', init());
+  // 토큰이 맞아도 페이지에 연결을 추가하지 않으면 아무것도 못 읽으므로, 보이는 페이지가 있는지도 본다
+  const pages = await probe(
+    () => notionFetch(cfg, '/search', { ...init(), method: 'POST', body: JSON.stringify({ page_size: 1 }) }),
+    (r) => r.results?.length,
+  );
+  return { account: me.name ?? '', workspace: me.bot?.workspace_name ?? '', pages: pages.err ? null : pages.ok };
+}
+
+// 저장된 토큰으로 다시 접속해 본다. 거절당하면 그 이유를 남겨 화면에 '연결 오류'로 보이게 한다.
+export async function testIntegration(kind) {
+  if (kind !== 'atlassian' && kind !== 'notion') throw new Error('알 수 없는 연동입니다.');
+  const cfg = await need(kind);
+  let check;
+  try {
+    check = await (kind === 'notion' ? checkNotion : checkAtlassian)(cfg);
+  } catch (err) {
+    // 인터넷이 끊겼거나 서비스가 잠깐 아픈 것은 토큰 문제가 아니므로 남기지 않는다
+    if (![401, 403, 404].includes(err.status)) throw err;
+    check = { error: err.message };
+  }
+  // 확인하는 사이에 토큰을 바꾸거나 연결을 끊었으면 덮어쓰지 않는다
+  const now = await getIntegrations();
+  if (now[kind]?.token === cfg.token && now[kind].site === cfg.site && now[kind].email === cfg.email) {
+    now[kind].check = check;
+    await saveIntegrations(now);
+  }
+  return integrationStatus();
 }
 
 // 비어 있는 값은 기존 값을 유지한다 (토큰을 다시 입력하지 않고 주소만 바꿀 때)
@@ -23,14 +89,14 @@ export async function updateIntegrations({ atlassian, notion }) {
     const token = String(atlassian.token || (sameSite ? c.atlassian.token : '') || '').trim();
     if (!site || !email || !token) throw new Error(c.atlassian?.token && !sameSite && site ? 'Atlassian 주소를 바꿨으면 API 토큰도 다시 입력하세요.' : 'Atlassian 주소, 이메일, API 토큰을 모두 입력하세요.');
     c.atlassian = { site, email, token };
-    await atlassianFetch(c.atlassian, '/rest/api/3/myself');
+    c.atlassian.check = await checkAtlassian(c.atlassian);
   }
   if (notion === null) delete c.notion;
   else if (notion) {
     const token = String(notion.token || c.notion?.token || '').trim();
     if (!token) throw new Error('Notion 통합 토큰을 입력하세요.');
     c.notion = { token };
-    await notionFetch(c.notion, '/users/me');
+    c.notion.check = await checkNotion(c.notion);
   }
   await saveIntegrations(c);
   return integrationStatus();
@@ -47,6 +113,18 @@ function siteOrigin(value) {
   }
 }
 
+const httpError = (message, status) => Object.assign(new Error(message), { status });
+
+// 접속 자체가 안 될 때 'fetch failed' 대신 알아들을 수 있는 말로 알린다
+async function send(name, url, init) {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const why = err?.name === 'TimeoutError' ? '응답이 너무 늦습니다. 잠시 뒤 다시 해 보세요.' : '인터넷 연결과 주소를 확인하세요.';
+    throw Object.assign(new Error(`${name}에 접속하지 못했습니다. ${why}`), { network: true });
+  }
+}
+
 async function readError(res) {
   const body = await res.text().catch(() => '');
   try {
@@ -58,7 +136,7 @@ async function readError(res) {
 }
 
 async function atlassianFetch(cfg, path, init = {}) {
-  const res = await fetch(`${cfg.site}${path}`, {
+  const res = await send('Atlassian', `${cfg.site}${path}`, {
     ...init,
     headers: {
       Authorization: `Basic ${Buffer.from(`${cfg.email}:${cfg.token}`).toString('base64')}`,
@@ -68,14 +146,14 @@ async function atlassianFetch(cfg, path, init = {}) {
     },
   });
   if (!res.ok) {
-    const why = res.status === 401 ? '이메일이나 API 토큰이 맞지 않습니다.' : res.status === 404 ? '찾을 수 없거나 볼 권한이 없습니다.' : await readError(res);
-    throw new Error(`Atlassian 요청 실패 (${res.status}): ${why}`);
+    const why = res.status === 401 ? '이메일이나 API 토큰이 맞지 않거나 토큰이 만료됐습니다. 범위(scopes)가 있는 토큰은 쓸 수 없습니다.' : res.status === 404 ? '찾을 수 없거나 볼 권한이 없습니다.' : await readError(res);
+    throw httpError(`Atlassian 요청 실패 (${res.status}): ${why}`, res.status);
   }
   return res.status === 204 ? null : res.json();
 }
 
 async function notionFetch(cfg, path, init = {}) {
-  const res = await fetch(`https://api.notion.com/v1${path}`, {
+  const res = await send('Notion', `https://api.notion.com/v1${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${cfg.token}`,
@@ -85,8 +163,8 @@ async function notionFetch(cfg, path, init = {}) {
     },
   });
   if (!res.ok) {
-    const why = res.status === 401 ? '토큰이 맞지 않습니다.' : res.status === 404 ? '페이지를 찾을 수 없습니다. 페이지의 연결(Connections)에 통합을 추가했는지 확인하세요.' : await readError(res);
-    throw new Error(`Notion 요청 실패 (${res.status}): ${why}`);
+    const why = res.status === 401 ? '토큰이 맞지 않거나 만료됐습니다.' : res.status === 404 ? '페이지를 찾을 수 없습니다. Notion에서 그 페이지 오른쪽 위 ••• → 더 보기 → 연결에서 만든 연결을 추가했는지 확인하세요.' : await readError(res);
+    throw httpError(`Notion 요청 실패 (${res.status}): ${why}`, res.status);
   }
   return res.json();
 }
@@ -107,7 +185,8 @@ export async function importFromUrl(raw) {
   } catch {
     throw new Error('링크 형식이 아닙니다.');
   }
-  if (/notion\.(so|site)$/.test(url.hostname)) return importNotion(url);
+  // 노션 주소는 notion.so에서 app.notion.com으로 바뀌었다. 예전 링크도 계속 받는다.
+  if (/(^|\.)notion\.(so|site|com)$/.test(url.hostname)) return importNotion(url);
   // 주소에서 꺼낸 값은 API 경로에 들어가므로 형식을 확인한다 (../ 등으로 다른 API를 부르지 못하게)
   const confluenceId = url.pathname.match(/\/pages\/(\d+)/)?.[1] ?? url.searchParams.get('pageId');
   if (confluenceId) {
@@ -316,7 +395,16 @@ export async function exportConfluence({ parentUrl, title, markdown }) {
   return { url: `${cfg.site}/wiki${page._links?.webui ?? ''}` };
 }
 
-const adfText = (text) => [{ type: 'text', text: String(text).slice(0, 30000) }];
+// '**굵게**'를 굵은 조각과 보통 조각으로 나눈다
+function boldParts(text) {
+  return String(text)
+    .split(/(\*\*[^*]+\*\*)/)
+    .filter(Boolean)
+    .map((t) => (/^\*\*[^*]+\*\*$/.test(t) ? { text: t.slice(2, -2), bold: true } : { text: t, bold: false }));
+}
+
+const adfText = (text) =>
+  boldParts(String(text).slice(0, 30000)).map((p) => ({ type: 'text', text: p.text, ...(p.bold && { marks: [{ type: 'strong' }] }) }));
 
 function markdownToAdf(markdown) {
   const content = [];
@@ -376,10 +464,16 @@ export async function exportJira({ projectKey, issueTypeId, items = [], descript
 
 // Notion 글자 조각은 2,000자까지라 나눠 담는다
 const notionText = (text) => {
-  const s = String(text);
-  const parts = [];
-  for (let i = 0; i < s.length; i += 2000) parts.push({ type: 'text', text: { content: s.slice(i, i + 2000) } });
-  return parts.length ? parts : [{ type: 'text', text: { content: '' } }];
+  const split = (list) =>
+    list.flatMap(({ text: s, bold }) => {
+      const parts = [];
+      for (let i = 0; i < s.length; i += 2000) parts.push({ type: 'text', text: { content: s.slice(i, i + 2000) }, ...(bold && { annotations: { bold: true } }) });
+      return parts;
+    });
+  const parts = split(boldParts(text));
+  // 한 문단에 조각은 100개까지만 받으므로, 넘으면 굵게 표시를 포기한다
+  const list = parts.length > 100 ? split([{ text: String(text) }]) : parts;
+  return list.length ? list : [{ type: 'text', text: { content: '' } }];
 };
 
 function markdownToNotion(markdown) {

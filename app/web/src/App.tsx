@@ -34,6 +34,7 @@ function Router() {
       {onboarding && <Onboarding onClose={() => setLater(true)} />}
       {whatsNew && (
         <WhatsNew
+          seen={settings?.seenWhatsNew}
           onClose={() => {
             setWnClosed(true);
             saveSettings({ seenWhatsNew: WHATS_NEW_VERSION }).catch(() => {});

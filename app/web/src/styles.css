@@ -1172,6 +1172,30 @@ button.side-link {
   }
 }
 
+/* 업무 도구 연동: 서비스마다 무엇을 할 수 있는지와 연결 상태 */
+.tool-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tool-steps {
+  list-style: decimal;
+  margin: 0;
+  padding-inline-start: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+@container settings-panel (max-width: 560px) {
+  .tool-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 닫기 버튼: 높이를 차지하지 않고 패널 오른쪽 위에 붙어 스크롤해도 남는다 */
 .settings-close {
   position: sticky;
