@@ -42,6 +42,7 @@ export interface Agent {
   readonly: 'flags' | 'none'; // none: 파일 수정·명령 실행을 막는 옵션이 문서에 없음
   allowed: boolean; // readonly가 none인 AI를 사용자가 허용했는지
   installable: boolean; // 앱이 대신 설치할 수 있음
+  loginable: boolean; // 앱 안에서 로그인할 수 있음
   images: boolean; // 첨부 이미지를 볼 수 있는 AI
   writable: boolean; // CLI 채팅에서 작업 폴더 안에 파일을 만들고 고칠 수 있는 AI (쓰기 모드)
   vendor: string | null;
@@ -73,10 +74,11 @@ export interface Role {
   guide: string; // 상세 행동 지침
 }
 
-// 화면에 보일 모델 이름: claude-opus-5-5 → Opus 5.5 (나머지는 그대로)
+// 화면에 보일 모델 이름: claude-opus-5-5 → Opus 5.5, opus → Opus (최신), 나머지는 그대로
 export function modelLabel(id?: string | null) {
   if (!id) return '';
   const m = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/);
+  if (/^(opus|sonnet|haiku|fable)$/.test(id)) return `${id[0].toUpperCase()}${id.slice(1)} (최신)`;
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
   return id;
 }
@@ -112,6 +114,8 @@ export interface ReviewItem {
   severity: '중요' | '보통' | '제안';
   location: string;
   text: string;
+  decision?: string; // 어긋난 지난 결정의 토론 id
+  quote?: string; // 의견이 가리키는 문서 속 문장 (예전 리뷰에는 없다)
   common?: boolean;
 }
 
@@ -165,7 +169,8 @@ export interface DraftSet {
 // 수정본 한 판. source: 의견을 골라 원본을 고쳤는지(items), 수정본에 단 코멘트로 고쳤는지(comments)
 export interface Version {
   n: number;
-  source: 'items' | 'comments';
+  source: 'items' | 'comments' | 'file'; // file: 밖에서 고친 파일을 들여온 것
+  fileName?: string;
   text: string;
   itemIds: string[];
   comments?: Comment[];
@@ -184,6 +189,42 @@ export interface VersionCheck {
   total: number;
   results: Record<string, { state: CheckState; reason: string; reviewer: string }>;
   errors: { reviewer: string; message: string; limited?: boolean }[];
+}
+
+// 리뷰에서 대조한 지난 결정 (고른 때의 내용)
+export interface ReviewDecision {
+  key: string;
+  id: string; // 토론 id
+  title: string;
+  status: Exclude<DecisionStatus, 'open'>;
+  recommendation: string;
+  rationale: string;
+  memo: string;
+  decidedAt: string | null;
+}
+
+// 엇갈린 의견: 한쪽을 따르면 다른 쪽을 따르기 어려운 의견 묶음
+export interface Conflict {
+  id: string;
+  topic: string;
+  sides: { itemIds: string[]; claim: string; gain: string; cost: string }[];
+  decided: { text: string; debateId: string | null; at: string } | null; // 토론으로 정한 결론
+}
+
+// 모의실험: 상황마다 AI들이 문서만 보고 따로 낸 답
+export interface SimCase {
+  id: string;
+  q: string;
+  answers?: { reviewer: string; answer: string; quote: string; missing: boolean }[];
+  agree?: 'same' | 'split' | 'missing' | 'unknown';
+  why?: string;
+}
+
+export interface Simulation {
+  cases: SimCase[];
+  errors?: string[];
+  at: string | null; // null이면 상황만 만들고 아직 돌리지 않았다
+  version?: number; // 시험한 수정본 (0이면 원본)
 }
 
 // 수정본의 특정 부분(quote)에 단 요청
@@ -254,6 +295,14 @@ export interface DebateInfo {
   drafts: DraftSet | null;
   qna: QnaSet | null;
   conclusions: Conclusion[];
+  fromReview: FromReview | null;
+}
+
+// 리뷰의 엇갈린 의견을 정하려고 연 토론: 결론을 돌려보낼 곳
+export interface FromReview {
+  reviewId: string;
+  conflictId: string;
+  title: string;
 }
 
 // 예상 질문 Q&A (토론 결과를 보고할 때 받을 만한 질문과 답변 초안)
@@ -286,6 +335,14 @@ export interface ReviewInfo {
   reviseError: string | null;
   checking: number | null; // 반영 확인 중인 수정본 번호
   checkError: { n: number; message: string } | null;
+  mode: 'review' | 'simulate'; // simulate: 검토 없이 모의실험만
+  decisions: ReviewDecision[];
+  conflicts: Conflict[] | null; // null이면 아직 찾지 않았다
+  findingConflicts: boolean;
+  conflictError: string | null;
+  sim: Simulation | null;
+  simulating: 'cases' | 'answers' | 'compare' | null;
+  simError: string | null;
 }
 
 export interface Usage {
@@ -410,6 +467,24 @@ export interface AppSettings {
   agentViews: Record<string, AgentView>; // AI별로 다르게 정한 방식
   terminalIdleMinutes: number; // 앱 안 터미널을 이 시간(분) 동안 안 쓰면 끝낸다. 0이면 끄지 않는다
   seenWhatsNew?: string; // 새 기능 안내를 본 버전
+  cliUpdates: CliUpdateMode;
+}
+
+// AI CLI 업데이트: 끔, 새 버전을 알림, AI가 쉬는 동안 저절로
+export type CliUpdateMode = 'off' | 'notify' | 'auto';
+export interface CliUpdate {
+  id: string;
+  name: string;
+  installed: string;
+  latest: string | null;
+  error: string | null;
+  available: boolean;
+  updating: boolean;
+}
+export interface CliUpdates {
+  mode: CliUpdateMode;
+  checked: boolean;
+  items: CliUpdate[];
 }
 
 // 에이전트 열기 방식: 채팅 화면, 또는 각 AI의 CLI를 그대로 띄운 앱 안 터미널
@@ -519,9 +594,11 @@ export const api = {
   agents: () => request<Agent[]>('/api/agents'),
   models: (id: string) => request<Model[]>(`/api/agents/${id}/models`),
   testAgent: (id: string, model: string) => post<{ ok: boolean; error?: string }>(`/api/agents/${id}/test`, { model }),
-  login: (id: string) => post<{ ok: boolean; error?: string }>(`/api/agents/${id}/login`, {}),
+  login: (id: string, cols: number, rows: number) => post<{ termId: string }>(`/api/agents/${id}/login`, { cols, rows }),
   allowAgent: (id: string, allowed: boolean) => request(`/api/agents/${id}/allow`, { method: 'PUT', body: JSON.stringify({ allowed }) }),
   install: (id: string) => post<{ ok: boolean; manual?: boolean; homepage?: string; error?: string }>(`/api/agents/${id}/install`, {}),
+  cliUpdates: (force = false) => request<CliUpdates>(`/api/cli-updates${force ? '?force=1' : ''}`),
+  updateCli: (id: string) => post<{ ok: boolean; version?: string; error?: string }>(`/api/cli-updates/${id}`, {}),
   personas: () => request<Persona[]>('/api/personas'),
   savePersonas: (list: Persona[]) => request('/api/personas', { method: 'PUT', body: JSON.stringify(list) }),
   roles: () => request<Role[]>('/api/roles'),
@@ -571,6 +648,15 @@ export const api = {
   deleteShareComment: (id: string, commentId: string) => request<ShareComment[]>(`/api/shares/${id}/comments/${commentId}`, { method: 'DELETE' }),
   stopDebate: (id: string) => post(`/api/debates/${id}/stop`, {}),
   resumeDebate: (id: string, finish = false) => post(`/api/debates/${id}/resume`, { finish }),
+  // 밖에서 고친 파일을 올려 반영됐는지 확인받는다
+  checkFile: (id: string, body: { name: string; base64: string; itemIds: string[] }) => post(`/api/reviews/${id}/file`, body),
+  recheckChat: (chatId: string) => post<{ reviewId: string }>(`/api/chats/${chatId}/recheck`, {}),
+  findConflicts: (id: string) => post(`/api/reviews/${id}/conflicts`, {}),
+  decideConflict: (id: string, conflictId: string, text: string, debateId?: string) => post(`/api/reviews/${id}/conflicts/decide`, { conflictId, text, debateId }),
+  simCases: (id: string) => post(`/api/reviews/${id}/sim/cases`, {}),
+  simRun: (id: string, cases: string[]) => post(`/api/reviews/${id}/sim/run`, { cases }),
+  simToItems: (id: string, caseIds: string[]) => post(`/api/reviews/${id}/sim/items`, { caseIds }),
+  stopExtras: (id: string, kind: 'sim' | 'conflicts') => post(`/api/reviews/${id}/extras/stop`, { kind }),
   resumeReview: (id: string) => post(`/api/reviews/${id}/resume`, {}),
   startReview: (body: unknown) => post<{ id: string }>('/api/reviews', body),
   startIdeation: (body: { topic: string; seats: Seat[]; context?: string }) => post<{ id: string }>('/api/ideations', body),
@@ -610,7 +696,7 @@ export const api = {
   termResize: (termId: string, cols: number, rows: number) => post(`/api/terms/${termId}/resize`, { cols, rows }),
   killTerm: (termId: string) => post(`/api/terms/${termId}/kill`, {}),
   chatFiles: (id: string) => request<WorkFile[]>(`/api/chats/${id}/files`),
-  chatFile: (id: string, path: string) => request<{ path: string; text: string }>(`/api/chats/${id}/file?path=${encodeURIComponent(path)}`),
+  chatFile: (id: string, path: string) => request<{ path: string; text: string; clipped?: boolean }>(`/api/chats/${id}/file?path=${encodeURIComponent(path)}`),
   openChatFolder: (id: string) => post(`/api/chats/${id}/open-folder`, {}),
   openChatTerminal: (id: string, seat: Seat) => post<{ command: string; resumed: boolean }>(`/api/chats/${id}/terminal`, { seat }),
   pickFolder: (prompt: string) => post<{ path: string | null }>('/api/pick-folder', { prompt }),
@@ -639,6 +725,7 @@ export interface Idea {
   title: string;
   summary: string;
   why?: string;
+  by?: string; // 처음 꺼낸 AI의 자리 key (예전 정리에는 없다)
 }
 
 // 함께 발굴하기 대화. from: 'user' | 'wrap'(정리) | 'error' | 자리 key(a1, a2…)

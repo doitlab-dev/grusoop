@@ -13,7 +13,7 @@ import { Token } from '@astryxdesign/core/Token';
 import { Button } from '@astryxdesign/core/Button';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import type { DebateSummary, JiraTicket, ReviewItem, Seat, TranscriptEntry, VersionCheck } from '../api';
+import type { DebateSummary, JiraTicket, ReviewDecision, ReviewItem, Seat, TranscriptEntry, VersionCheck } from '../api';
 import { seatTag } from '../api';
 import { AgentIcon } from './AgentIcon';
 
@@ -36,6 +36,7 @@ export function Transcript({
   errors = [],
   errorAction,
   moderating = null,
+  earlier = false,
 }: {
   participants: Seat[];
   transcript: TranscriptEntry[];
@@ -43,11 +44,15 @@ export function Transcript({
   errors?: TurnError[];
   errorAction?: (e: TurnError) => ReactNode;
   moderating?: number | null; // 사회자가 이 라운드를 준비하는 중
+  earlier?: boolean; // 진행 화면의 '지난 발언': 최근 것부터 거꾸로 보여 준다
 }) {
   const [brief, setBrief] = useState(false);
   const rounds = [...new Set([...transcript.map((t) => t.round), ...errors.map((e) => e.round)])].sort((a, b) => a - b);
   const lastRound = rounds[rounds.length - 1] ?? 1;
   const hasSummaries = transcript.some((t) => t.summary);
+  const ordered = <T,>(list: T[]) => (earlier ? [...list].reverse() : list);
+  // 거꾸로 보여 줄 때 새 발언이 끼어도 펼쳐 둔 발언이 바뀌지 않게, 라운드 안에서 그 사람이 몇 번째로 한 말인지로 구분한다
+  const keyOf = (t: TranscriptEntry) => `${t.speaker}-${transcript.filter((x) => x.round === t.round && x.speaker === t.speaker).indexOf(t)}`;
   return (
     <VStack gap={4}>
       {hasSummaries && (
@@ -55,16 +60,15 @@ export function Transcript({
           <Switch label="요약만 보기" value={brief} onChange={setBrief} size="sm" />
         </HStack>
       )}
-      {rounds.map((r) => (
+      {ordered(rounds).map((r) => (
         <VStack key={r} gap={4}>
           <div className="round-label">라운드 {r}</div>
-          {transcript
-            .filter((t) => t.round === r)
-            .map((t, i) =>
+          {ordered(transcript.filter((t) => t.round === r))
+            .map((t) =>
               t.speaker === 'moderator' ? (
-                <ModeratorNote key={i} entry={t} participants={participants} />
+                <ModeratorNote key={keyOf(t)} entry={t} participants={participants} />
               ) : t.speaker === 'user' ? (
-                <HStack key={i} justify="end">
+                <HStack key={keyOf(t)} justify="end">
                   <VStack gap={1} align="end" maxWidth={560}>
                     <Text type="supporting" weight="semibold">
                       {t.continuation ? '나 · 이어서 토론 요청' : t.to ? `나 → ${seatOf(participants, t.to)?.label ?? ''}에게 질문` : '나 · 끼어들기'}
@@ -73,7 +77,7 @@ export function Transcript({
                   </VStack>
                 </HStack>
               ) : (
-                <Turn key={i} seat={seatOf(participants, t.speaker)} text={t.text} summary={t.summary} brief={brief} reply={t.reply} />
+                <Turn key={keyOf(t)} seat={seatOf(participants, t.speaker)} text={t.text} summary={t.summary} brief={brief} reply={t.reply} />
               ),
             )}
           {errors
@@ -409,6 +413,7 @@ export function ReviewItemCard({
   selection,
   skip,
   applied,
+  notes,
 }: {
   item: ReviewItem;
   reviewer?: Seat;
@@ -418,7 +423,9 @@ export function ReviewItemCard({
   skip?: SkipNotes;
   // 공유 화면 등 선택 없이 볼 때: 이 의견이 수정본에 반영됐는지
   applied?: boolean;
+  notes?: ItemNotes;
 }) {
+  const decision = notes?.decisions.find((d) => d.id === item.decision);
   const on = selection?.picked.has(item.id) ?? false;
   const skipped = selection ? !on : applied === false;
   return (
@@ -442,7 +449,8 @@ export function ReviewItemCard({
               {reviewer?.persona?.name || reviewer?.role?.name ? <Text type="supporting" color="secondary"> · {seatTag(reviewer)}</Text> : null}
             </Text>
           )}
-          {item.common && <Token label="공통 지적" size="sm" color="blue" />}
+          {notes?.conflicted.has(item.id) ? <Token label="엇갈림" size="sm" color="orange" /> : item.common && <Token label="공통 지적" size="sm" color="blue" />}
+          {decision && <Token label="지난 결정과 다름" size="sm" color="red" />}
           {item.location && (
             <Text type="supporting" color="secondary">
               {showReviewer ? '· ' : ''}
@@ -451,10 +459,24 @@ export function ReviewItemCard({
           )}
         </HStack>
         <Text>{item.text}</Text>
+        {decision && (
+          <a className="item-decision" href={`#/debate/${decision.id}`} title="그때의 토론 보기">
+            <strong>
+              {{ confirmed: '확정', onhold: '보류', dropped: '폐기' }[decision.status]} · {decision.title}
+            </strong>
+            {decision.memo || decision.recommendation}
+          </a>
+        )}
         {skip && skipped && <SkipNote itemId={item.id} skip={skip} />}
       </VStack>
     </div>
   );
+}
+
+// 의견에 덧붙여 보여 줄 것: 대조한 지난 결정, 다른 의견과 엇갈린 의견 id
+export interface ItemNotes {
+  decisions: ReviewDecision[];
+  conflicted: Set<string>;
 }
 
 // 묶음 전체를 고르거나 해제하는 버튼
@@ -479,12 +501,14 @@ export function ReviewItemsBySeverity({
   selection,
   skip,
   appliedIds,
+  notes,
 }: {
   items: ReviewItem[];
   reviewers: Seat[];
   selection?: ItemSelection;
   skip?: SkipNotes;
   appliedIds?: string[];
+  notes?: ItemNotes;
 }) {
   return (
     <VStack gap={8}>
@@ -506,6 +530,7 @@ export function ReviewItemsBySeverity({
                 reviewer={seatOf(reviewers, it.reviewer)}
                 selection={selection}
                 skip={skip}
+                notes={notes}
                 applied={appliedIds ? appliedIds.includes(it.id) : undefined}
               />
             ))}
@@ -534,7 +559,12 @@ export function AppliedList({
   check?: VersionCheck;
   footer?: ReactNode;
 }) {
-  const applied = items.filter((it) => ids.includes(it.id));
+  // 확인했으면 덜 된 것부터 보여 준다
+  const rank = (id: string) => {
+    const state = check?.results[id]?.state;
+    return state === 'unresolved' ? 0 : state === 'partial' ? 1 : state === 'resolved' ? 3 : 2;
+  };
+  const applied = items.filter((it) => ids.includes(it.id)).sort((a, b) => (check ? rank(a.id) - rank(b.id) : 0));
   const judged = check ? applied.filter((it) => check.results[it.id]) : [];
   const resolved = judged.filter((it) => check?.results[it.id]?.state === 'resolved').length;
   return (

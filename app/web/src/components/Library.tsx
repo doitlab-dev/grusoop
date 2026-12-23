@@ -55,9 +55,7 @@ export function LibraryPicker({ lib, limit, used = 0 }: { lib: ReturnType<typeof
   return (
     <VStack gap={1.5}>
       <HStack gap={1.5} align="center" wrap="wrap">
-        <Text type="supporting" weight="semibold">
-          자료함
-        </Text>
+        <span className="material-label">자료함</span>
         {lib.loadError && (
           <Text type="supporting" color="secondary">
             자료함을 불러오지 못했습니다. {lib.loadError}

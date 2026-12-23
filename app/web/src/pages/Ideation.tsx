@@ -10,42 +10,18 @@ import { Grid } from '@astryxdesign/core/Grid';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { SafeMarkdown as Markdown } from '../components/SafeMarkdown';
-import { ArrowUpIcon, StopIcon } from '@heroicons/react/24/outline';
+import { ArrowUpIcon, CheckIcon, StopIcon } from '@heroicons/react/24/outline';
 import { CheckCircleIcon } from '@heroicons/react/24/solid';
-import { api, DEBATE_DRAFT_KEY, seatTag, subscribe, type Agent, type Idea, type IdeationInfo, type IdeationMessage, type Preset, type Seat } from '../api';
+import { api, DEBATE_DRAFT_KEY, downloadDocx, saveBlob, seatTag, subscribe, type Idea, type IdeationInfo, type IdeationMessage, type Preset, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentIcon } from '../components/AgentIcon';
+import { ExportMenu } from '../components/ExportMenu';
 import { LibraryPicker, useLibrary } from '../components/Library';
 import { PresetBar } from '../components/PresetBar';
+import { defaultPicks, MAX_SEATS, savePicks, toSeats } from '../ideaSeats';
 import { useApp, usableAgents } from '../state';
 
-const MAX_SEATS = 3;
-const PICK_KEY = 'grusoop.ideation.agents';
 const SUGGESTIONS = ['이번 팀 회식 뭐 하지?', '동아리 이름 같이 지어 줘', '주말에 아이랑 갈 만한 곳', '동네 카페 단골 늘릴 방법'];
-
-function readPicks(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(PICK_KEY) ?? '[]');
-    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function savePicks(ids: string[]) {
-  try {
-    localStorage.setItem(PICK_KEY, JSON.stringify(ids));
-  } catch {
-    // 저장이 막혀 있으면 이번 화면에서만 유지한다
-  }
-}
-
-// 고른 AI로 자리를 만든다. 한 AI만 골랐으면 그 AI가 두 사람 몫으로 이야기한다.
-function toSeats(ids: string[], usable: Agent[]): Seat[] {
-  const agents = ids.map((id) => usable.find((a) => a.id === id)).filter((a): a is Agent => Boolean(a));
-  const list = agents.length === 1 ? [agents[0], agents[0]] : agents;
-  return list.map((a) => ({ agentId: a.id, model: '', label: a.name, persona: null, role: null }));
-}
 
 // Enter로 보내고 Shift+Enter로 줄을 바꾼다. 한글 조합 중의 Enter는 글자를 확정하는 것이라 보내지 않는다.
 function enterToSend(send: () => void) {
@@ -60,17 +36,18 @@ export function IdeationSetup() {
   const { agents, go } = useApp();
   const usable = usableAgents(agents);
   const [text, setText] = useState('');
-  const [picks, setPicks] = useState<string[]>([]);
+  const [chosen, setPicks] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const lib = useLibrary();
 
+  // 이 화면 위에 뜬 설정에서 연결을 끊은 AI는 뺀다
+  const picks = chosen.filter((id) => usable.some((a) => a.id === id));
+  const usableKey = usable.map((a) => a.id).join();
   // 지난번에 고른 AI를 기억한다. 처음이면 연결된 AI 앞에서부터 3명까지.
   useEffect(() => {
-    if (picks.length || !usable.length) return;
-    const remembered = readPicks().filter((id) => usable.some((a) => a.id === id));
-    setPicks(remembered.length ? remembered.slice(0, MAX_SEATS) : usable.slice(0, MAX_SEATS).map((a) => a.id));
-  }, [usable.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!picks.length && usable.length) setPicks(defaultPicks(usable));
+  }, [usableKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function toggle(id: string) {
     const next = picks.includes(id) ? picks.filter((x) => x !== id) : [...picks, id].slice(-MAX_SEATS);
@@ -237,18 +214,38 @@ export function IdeationRoom({ id }: { id: string }) {
 function ChatRoom({ info }: { info: IdeationInfo }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [picks, setPicks] = useState<{ ask: string; options: string[] }>({ ask: '', options: [] });
+  const sending = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const running = info.status === 'running';
   const seatOf = (key?: string) => info.seats.find((s) => s.key === key);
   const typing = seatOf(info.typing ?? undefined);
   const lastAi = [...info.messages].reverse().find((m) => seatOf(m.from));
-  const lastWrap = [...info.messages].reverse().find((m) => m.from === 'wrap');
+  const wraps = info.messages.filter((m) => m.from === 'wrap');
+  const [wrapId, setWrapId] = useState<string | null>(null); // 오른쪽에 펼칠 정리. 고르지 않았으면 마지막 것
+  const wrap = wraps.find((m) => m.id === wrapId) ?? wraps[wraps.length - 1];
+  // 마지막 정리 뒤로 AI가 더 말했으면 다시 모을 수 있다
+  const canWrap = !running && Boolean(lastAi) && info.messages.lastIndexOf(lastAi!) > (wraps.length ? info.messages.lastIndexOf(wraps[wraps.length - 1]) : -1);
+  const collect = () => act(() => api.wrapIdeation(info.id));
   // 마지막 말이 AI의 질문이고 아직 답하지 않았으면 선택지를 보여 준다
   const openAsk = !running && lastAi?.ask && info.messages[info.messages.length - 1]?.id === lastAi.id ? lastAi : null;
+  // 고른 선택지는 그 질문에만 남는다. 여러 개 골라 한 번에 보낸다
+  const pickedOptions = openAsk && picks.ask === openAsk.id ? picks.options : [];
+  const reply = [pickedOptions.join(', '), text.trim()].filter(Boolean).join('\n');
+
+  function toggleOption(o: string) {
+    if (!openAsk) return;
+    // 고른 순서가 아니라 보이는 순서로 보낸다
+    const next = openAsk.ask!.options.filter((x) => (x === o ? !pickedOptions.includes(x) : pickedOptions.includes(x)));
+    setPicks({ ask: openAsk.id, options: next });
+  }
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end' });
   }, [info.messages.length, info.typing]);
+
+  // 새로 모으면 그 목록을 보여 준다
+  useEffect(() => setWrapId(null), [wraps.length]);
 
   async function act(fn: () => Promise<unknown>) {
     setError(null);
@@ -260,33 +257,41 @@ function ChatRoom({ info }: { info: IdeationInfo }) {
   }
 
   async function say(t: string) {
-    if (!t.trim()) return;
+    if (!t.trim() || sending.current) return;
+    // 보낸 뒤 화면이 새로 읽히기 전에 다시 누르면 같은 말이 두 번 가므로 먼저 비우고, 실패하면 되돌린다
+    const before = { text, picks };
+    sending.current = true;
+    setError(null);
     setText('');
-    await act(() => api.sayIdeation(info.id, t));
+    setPicks({ ask: '', options: [] });
+    try {
+      await api.sayIdeation(info.id, t);
+    } catch (e) {
+      setText((v) => v || before.text);
+      setPicks(before.picks);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      sending.current = false;
+    }
   }
 
   return (
     <Shell title="함께 발굴하기" bare>
-      <div className="ws">
-        <header className="ws-head">
-          <div className="idea-seats">
-            {info.seats.map((s) => (
-              <span key={s.key} className="idea-seat">
-                <AgentIcon id={s.agentId} name={s.label} size={22} />
-                {s.label}
-              </span>
-            ))}
-          </div>
-        </header>
-        <div className="ws-date">
-          <span className="ws-title">{info.title}</span>
-          {` · ${new Date(info.createdAt).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`}
-        </div>
-        <div className="ws-body">
-          <div className="ws-col">
+      <div className="split">
+        <section className="split-main" aria-label="대화">
+          <header className="split-head">
+            <h1 title={info.title}>{info.title}</h1>
+            <span className="split-ais">
+              {info.seats.map((s) => (
+                <span key={s.key} title={s.label}>
+                  <AgentIcon id={s.agentId} name={s.label} size={30} />
+                </span>
+              ))}
+            </span>
+          </header>
             <div className="ws-scroll">
               {info.messages.map((m) => (
-                <IdeaMessage key={m.id} m={m} seat={seatOf(m.from) ?? seatOf(m.seat)} info={info} active={m.id === lastWrap?.id} />
+                <IdeaMessage key={m.id} m={m} seat={seatOf(m.from) ?? seatOf(m.seat)} open={m.id === openAsk?.id} shown={m.id === wrap?.id} onShow={() => setWrapId(m.id)} />
               ))}
               {typing && (
                 <HStack gap={3} align="start">
@@ -306,18 +311,25 @@ function ChatRoom({ info }: { info: IdeationInfo }) {
                 </HStack>
               )}
               {openAsk && (
-                <div className="idea-ask">
+                <div className="idea-ask" role="group" aria-label={openAsk.ask!.question}>
+                  <p className="idea-question">
+                    {openAsk.ask!.question} <span>여러 개 골라도 됩니다</span>
+                  </p>
                   {openAsk.ask!.options.map((o) => (
-                    <button key={o} type="button" className="suggest-chip" onClick={() => say(o)}>
+                    <button key={o} type="button" className={`suggest-chip${pickedOptions.includes(o) ? ' on' : ''}`} aria-pressed={pickedOptions.includes(o)} onClick={() => toggleOption(o)}>
+                      {pickedOptions.includes(o) && <CheckIcon width={14} height={14} aria-hidden="true" />}
                       {o}
                     </button>
                   ))}
+                  <span className="idea-ask-break" />
+                  <Button label={pickedOptions.length ? `${pickedOptions.length}개 골라 이어 가기` : '골라서 이어 가기'} variant="primary" size="sm" isDisabled={!pickedOptions.length} clickAction={() => say(reply)} />
+                  <Button label="고르지 않고 정리해 줘" variant="ghost" size="sm" clickAction={collect} />
                 </div>
               )}
               {!running && !openAsk && (
                 <div className="idea-next">
                   <Button label="더 이어 가기" variant="secondary" size="sm" clickAction={() => act(() => api.continueIdeation(info.id))} />
-                  <Button label="정리해 줘" variant="secondary" size="sm" clickAction={() => act(() => api.wrapIdeation(info.id))} />
+                  <Button label="정리해 줘" variant="secondary" size="sm" clickAction={collect} />
                 </div>
               )}
               <div ref={endRef} />
@@ -332,8 +344,8 @@ function ChatRoom({ info }: { info: IdeationInfo }) {
                 rows={2}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                onKeyDown={enterToSend(() => say(text))}
-                placeholder={openAsk ? '골라도 되고, 직접 적어도 돼요 (Enter 보내기)' : running ? '아무 때나 끼어들어 말해 보세요 (Enter 보내기)' : '하고 싶은 말이나 원하는 방향을 적어 보세요 (Enter 보내기)'}
+                onKeyDown={enterToSend(() => say(reply))}
+                placeholder={openAsk ? '여러 개 골라도 되고, 직접 적어도 돼요 (Enter 보내기)' : running ? '아무 때나 끼어들어 말해 보세요 (Enter 보내기)' : '하고 싶은 말이나 원하는 방향을 적어 보세요 (Enter 보내기)'}
               />
               <div className="ws-composer-row">
                 <span className="ws-hint">{running ? 'AI들이 이야기하는 중' : ''}</span>
@@ -343,22 +355,21 @@ function ChatRoom({ info }: { info: IdeationInfo }) {
                     <StopIcon width={14} height={14} aria-hidden="true" />
                   </button>
                 ) : (
-                  <button type="button" className="ws-send" aria-label="보내기" onClick={() => say(text)} disabled={!text.trim()}>
+                  <button type="button" className="ws-send" aria-label="보내기" onClick={() => say(reply)} disabled={!reply}>
                     <ArrowUpIcon width={16} height={16} aria-hidden="true" />
                   </button>
                 )}
               </div>
             </div>
             {error && <Banner status="error" title={error} />}
-            <div className="ws-status" />
-          </div>
-        </div>
+        </section>
+        <IdeaPanel info={info} wrap={wrap} isLatest={wrap === wraps[wraps.length - 1]} onCollect={canWrap ? collect : undefined} />
       </div>
     </Shell>
   );
 }
 
-function IdeaMessage({ m, seat, info, active }: { m: IdeationMessage; seat?: Seat; info: IdeationInfo; active: boolean }) {
+function IdeaMessage({ m, seat, open, shown, onShow }: { m: IdeationMessage; seat?: Seat; open: boolean; shown: boolean; onShow: () => void }) {
   if (m.from === 'user') {
     return (
       <VStack gap={2} hAlign="end">
@@ -369,7 +380,19 @@ function IdeaMessage({ m, seat, info, active }: { m: IdeationMessage; seat?: Sea
   if (m.from === 'error') {
     return <Banner status={m.limited ? 'warning' : 'info'} title={m.limited ? `${seat?.label ?? 'AI'}가 사용량 한도에 걸렸습니다` : seat ? `${seat.label}의 답을 받지 못했습니다` : m.text} description={seat ? m.text : undefined} />;
   }
-  if (m.from === 'wrap') return <WrapCard m={m} info={info} active={active} />;
+  if (m.from === 'wrap') {
+    return (
+      <div className="idea-wrap">
+        <Text weight="semibold">아이디어 {m.ideas?.length ?? 0}개를 모았습니다</Text>
+        {m.text && <Text type="supporting" color="secondary">{m.text}</Text>}
+        {!shown && (
+          <div>
+            <Button label="이때 모은 목록 보기" variant="secondary" size="sm" onClick={onShow} />
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <HStack gap={3} align="start">
       <AgentIcon id={seat?.agentId ?? ''} name={seat?.label ?? '?'} size={28} />
@@ -380,18 +403,49 @@ function IdeaMessage({ m, seat, info, active }: { m: IdeationMessage; seat?: Sea
         <div className="bubble chat-md">
           <Markdown>{m.text}</Markdown>
         </div>
-        {m.ask && <p className="idea-question">{m.ask.question}</p>}
+        {m.ask && !open && <p className="idea-question">{m.ask.question}</p>}
       </VStack>
     </HStack>
   );
 }
 
-// '정리해 줘'로 모은 아이디어. 마지막 정리에서 골라 토론으로 넘길 수 있다.
-function WrapCard({ m, info, active }: { m: IdeationMessage; info: IdeationInfo; active: boolean }) {
+// 아이디어를 Markdown 문서로. 고른 것이 있으면 그것만, 없으면 전부 담는다
+function ideasMarkdown(info: IdeationInfo, ideas: (Idea & { by?: string })[], recap = '') {
+  return [
+    `# ${info.title}`,
+    `- 주제: ${info.topic}\n- 날짜: ${new Date(info.createdAt).toLocaleDateString('ko-KR')}\n- 참여 AI: ${info.seats.map((s) => s.label).join(', ')}`,
+    recap && `## 대화 흐름\n\n${recap}`,
+    `## 아이디어 ${ideas.length}개`,
+    ...ideas.map((x, i) => [`### ${i + 1}. ${x.title}`, x.summary, x.why && `왜: ${x.why}`, x.by && `제안: ${x.by}`].filter(Boolean).join('\n\n')),
+  ]
+    .filter(Boolean)
+    .join('\n\n') + '\n';
+}
+
+function IdeasExport({ info, markdown }: { info: IdeationInfo; markdown: string }) {
+  const name = `${info.title.slice(0, 40)} 아이디어`;
+  const failed = (e: unknown) => alert(e instanceof Error ? e.message : String(e));
+  return (
+    <ExportMenu
+      title={name}
+      markdown={markdown}
+      extraItems={[
+        { label: 'Markdown 파일 (MD)', onClick: () => saveBlob(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), `${name}.md`) },
+        { label: 'Markdown 복사', onClick: () => navigator.clipboard.writeText(markdown).catch(failed) },
+        { label: 'Word 문서 (DOCX)', onClick: () => downloadDocx(markdown, `${name}.docx`).catch(failed) },
+      ]}
+    />
+  );
+}
+
+// 오른쪽 '모인 아이디어': 여러 개를 골라 토론으로 넘기거나 문서로 내보낸다. 고른 것이 없으면 전부 내보낸다.
+function IdeaPanel({ info, wrap, isLatest, onCollect }: { info: IdeationInfo; wrap?: IdeationMessage; isLatest: boolean; onCollect?: () => Promise<void> }) {
   const { go } = useApp();
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const ideas = m.ideas ?? [];
+  const ideas = wrap?.ideas ?? [];
+  const seatOf = (key?: string) => info.seats.find((s) => s.key === key);
   const chosen = ideas.filter((x) => picked.has(x.id));
+  const all = chosen.length === ideas.length;
   const toggle = (id: string) =>
     setPicked((s) => {
       const n = new Set(s);
@@ -399,35 +453,69 @@ function WrapCard({ m, info, active }: { m: IdeationMessage; info: IdeationInfo;
       else n.add(id);
       return n;
     });
+  const markdown = ideasMarkdown(
+    info,
+    (chosen.length ? chosen : ideas).map((x) => ({ ...x, by: seatOf(x.by)?.label })),
+    wrap?.text,
+  );
 
   function toDebate() {
     const topic = chosen.length === 1 ? `'${chosen[0].title}' 해 볼 만한가? 어떻게 다듬을까?` : `${info.topic} — 고른 아이디어 ${chosen.length}개 중 무엇을, 어떻게 해 볼까?`;
-    const context = [`함께 발굴하기 주제: ${info.topic}`, m.text ? `대화 흐름: ${m.text}` : '', '', '[고른 아이디어]', ...chosen.map((x, i) => `${i + 1}. ${x.title}\n   ${x.summary}`)]
-      .filter((l) => l !== null)
-      .join('\n');
+    const context = [`함께 발굴하기 주제: ${info.topic}`, wrap?.text ? `대화 흐름: ${wrap.text}` : '', '', '[고른 아이디어]', ...chosen.map((x, i) => `${i + 1}. ${x.title}\n   ${x.summary}`)].join('\n');
     sessionStorage.setItem(DEBATE_DRAFT_KEY, JSON.stringify({ topic, context, name: '고른 아이디어' }));
     go('debate');
   }
 
   return (
-    <div className="idea-wrap">
-      <Text weight="bold">지금까지 나온 아이디어</Text>
-      {m.text && <Text type="supporting" color="secondary">{m.text}</Text>}
-      <div className="idea-wrap-list">
-        {ideas.map((idea) => (
-          <IdeaCard key={idea.id} idea={idea} on={picked.has(idea.id)} onToggle={active ? () => toggle(idea.id) : undefined} />
-        ))}
-      </div>
-      {active && (
-        <HStack gap={2} align="center" wrap="wrap">
-          <Text type="supporting" color="secondary">
-            {chosen.length ? `${chosen.length}개 고름` : '더 깊게 따져 보고 싶은 아이디어가 있으면 골라서 토론으로 넘기세요.'}
-          </Text>
-          <span style={{ flexGrow: 1 }} />
-          <Button label="고른 아이디어로 토론하기" variant="primary" size="sm" onClick={toDebate} isDisabled={!chosen.length} />
-        </HStack>
+    <aside className="split-side" aria-label="모인 아이디어">
+      <header className="split-head">
+        <h2>{isLatest || !wrap ? '모인 아이디어' : '앞서 모은 아이디어'}</h2>
+        {ideas.length > 0 && onCollect && isLatest && <Button label="다시 모으기" variant="ghost" size="sm" clickAction={onCollect} />}
+        {ideas.length > 0 && <span className="split-note">{ideas.length}개</span>}
+      </header>
+      {ideas.length ? (
+        <>
+          <ul className="idea-list">
+            {ideas.map((x) => {
+              const on = picked.has(x.id);
+              const by = seatOf(x.by);
+              return (
+                <li key={x.id}>
+                  <button type="button" role="checkbox" aria-checked={on} onClick={() => toggle(x.id)}>
+                    <span className="tick" aria-hidden="true">
+                      {on && <CheckIcon width={14} height={14} strokeWidth={3} />}
+                    </span>
+                    <span className="idea-list-text">
+                      <strong>{x.title}</strong>
+                      <span>{x.summary}</span>
+                    </span>
+                    {by && (
+                      <span title={`${by.label}가 꺼낸 아이디어`}>
+                        <AgentIcon id={by.agentId} name={by.label} size={26} />
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <footer className="idea-foot">
+            <span className="split-note">{chosen.length ? `${chosen.length}개 선택` : '여러 개 골라도 됩니다. 고르지 않고 내보내면 전부 담깁니다'}</span>
+            <button type="button" className="home-link" onClick={() => setPicked(all ? new Set() : new Set(ideas.map((x) => x.id)))}>
+              {all ? '선택 해제' : '전체 선택'}
+            </button>
+            <span className="ws-grow" />
+            <IdeasExport info={info} markdown={markdown} />
+            <Button label="토론하기" variant="primary" size="sm" onClick={toDebate} isDisabled={!chosen.length} />
+          </footer>
+        </>
+      ) : (
+        <div className="idea-none">
+          <p>대화에서 나온 아이디어를 여기에 모아 둡니다. 여러 개 골라 토론으로 넘기거나 문서로 내보낼 수 있습니다.</p>
+          <Button label="지금까지 나온 아이디어 모으기" variant="secondary" clickAction={onCollect} isDisabled={!onCollect} />
+        </div>
       )}
-    </div>
+    </aside>
   );
 }
 
@@ -491,6 +579,7 @@ function LegacyRoom({ info }: { info: IdeationInfo }) {
               <Text>{chosen.length ? `${chosen.length}개 고름` : '카드를 눌러 토론할 아이디어를 고르세요'}</Text>
               <span style={{ flexGrow: 1 }} />
               {chosen.length > 0 && <Button label="선택 해제" variant="ghost" size="sm" onClick={() => setPicked(new Set())} />}
+              <IdeasExport info={info} markdown={ideasMarkdown(info, (chosen.length ? chosen : all).map(({ idea, seat }) => ({ ...idea, by: seat?.label })))} />
               <Button label="고른 아이디어로 토론하기" variant="primary" onClick={toDebate} isDisabled={!chosen.length} />
             </HStack>
           </div>

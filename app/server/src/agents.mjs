@@ -17,15 +17,7 @@ const RUNNERS = {
   claude: {
     vendor: 'Anthropic',
     account: '구독 계정 · Claude Code',
-    // 버전을 고를 수 있게 모델 이름을 적고, 버전 없이 '항상 최신'으로 쓰는 별칭도 둔다 (예전에 고른 opus·sonnet·haiku도 그대로 쓰인다)
-    models: async () => [
-      { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-      { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-      { id: 'opus', label: 'Opus (항상 최신)' },
-      { id: 'sonnet', label: 'Sonnet (항상 최신)' },
-      { id: 'haiku', label: 'Haiku (항상 최신)' },
-    ],
+    models: claudeModels,
     loginStatus: async () => {
       const r = await exec('claude', ['auth', 'status'], { timeoutMs: 15000 });
       try {
@@ -498,6 +490,29 @@ function exec(bin, args, { input, timeoutMs = 600000, cwd, env, onStdout, onStde
   });
 }
 
+// Claude 모델 목록: CLI의 초기화 요청에 이 계정이 쓸 수 있는 모델이 담겨 온다 (AI를 부르지 않아 토큰을 쓰지 않는다).
+// 별칭(opus·sonnet…)은 새 버전이 나오면 저절로 따라가므로 맨 앞에 두고, 그 뒤에 버전을 고정해 고르는 이름을 둔다.
+// 못 받으면(옛 CLI 등) 별칭만 보여 준다.
+async function claudeModels() {
+  const latest = (label) => `${label} (항상 최신)`;
+  const r = await exec('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--no-session-persistence'], {
+    input: `${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`,
+    timeoutMs: 20000,
+    cwd: os.tmpdir(),
+  });
+  const reply = r.stdout.split('\n').map((l) => parseLine(l)).find((e) => e?.type === 'control_response');
+  const list = (reply?.response?.response?.models ?? []).filter((m) => m?.value && m.value !== 'default' && m.displayName);
+  const alias = list.filter((m) => m.resolvedModel && m.resolvedModel !== m.value);
+  if (!alias.length) return ['Opus', 'Sonnet', 'Haiku'].map((n) => ({ id: n.toLowerCase(), label: latest(n) }));
+  const pinned = [...alias.map((m) => ({ id: m.resolvedModel, label: m.displayName })), ...list.filter((m) => !alias.includes(m)).map((m) => ({ id: m.value, label: m.displayName }))];
+  return [...alias.map((m) => ({ id: m.value, label: latest(m.displayName) })), ...pinned.filter((m, i) => pinned.findIndex((x) => x.id === m.id) === i)];
+}
+
+// CLI 업데이트(cli-updates.mjs)가 쓴다. cliUpdating: 업데이트 중인 AI → 끝나기를 기다릴 Promise
+export const cliUpdating = new Map();
+export const runCli = exec;
+export const whichCli = which;
+
 async function which(bin) {
   return (await whichAll(bin))[0] ?? null;
 }
@@ -569,6 +584,7 @@ export async function detectAgents() {
         readonly: runner?.readonly ?? 'flags',
         allowed: allowed.has(a.id),
         installable: !STORE_BUILD && Boolean(NPM_PACKAGES[a.id] || runner?.install),
+        loginable: Boolean(LOGIN[a.id]),
         images: Boolean(runner?.images),
         writable: Boolean(runner?.write),
         vendor: runner?.vendor ?? null,
@@ -617,6 +633,7 @@ export async function terminalCommand(agentId, { model, resume, newSession, cont
   model = checkArg(model, '모델 이름');
   resume = checkSession(resume);
   newSession = checkSession(newSession);
+  await cliUpdating.get(agentId)?.catch(() => {});
   if (agentId === 'claude') {
     const session = resume ? ['--resume', resume] : continueLast ? ['--continue'] : newSession ? ['--session-id', newSession] : [];
     return ['claude', ...session, '--permission-mode', 'acceptEdits', ...(model ? ['--model', model] : [])];
@@ -638,6 +655,7 @@ export function runWorkspaceAgent(agentId, model, prompt, { workdir, resume, ima
 
 async function invoke(agentId, model, prompt, { images = [], onEvent, signal, workdir, resume }) {
   const runner = RUNNERS[agentId];
+  await cliUpdating.get(agentId)?.catch(() => {});
   if (!runner) throw new Error(`${agentId}는 아직 연결을 지원하지 않습니다.`);
   model = checkArg(model, '모델 이름');
   resume = checkSession(resume);
@@ -884,19 +902,23 @@ export async function testAgent(agentId, model) {
   }
 }
 
-// 구독 로그인: CLI가 브라우저 로그인 창을 연다
+// 로그인: 각 CLI의 로그인 명령을 앱 안 터미널에서 돌린다 (index.mjs). CLI가 브라우저를 열고, 필요하면 코드를 묻는다
 const LOGIN = {
-  codex: ['codex', ['login']],
+  claude: ['auth', 'login'],
+  codex: ['login'],
+  antigravity: ['login'],
+  opencode: ['auth', 'login'],
 };
 
-export function startLogin(agentId) {
-  const entry = LOGIN[agentId];
-  if (!entry) return { ok: false, error: '이 AI는 아직 앱에서 로그인을 지원하지 않습니다. 해당 앱에서 직접 로그인해 주세요.' };
-  const child = spawn(entry[0], entry[1], { shell: isWin, detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
+export async function loginCommand(agentId) {
+  if (!LOGIN[agentId]) throw new Error('이 AI는 아직 앱에서 로그인을 지원하지 않습니다. 해당 앱에서 직접 로그인해 주세요.');
+  await cliUpdating.get(agentId)?.catch(() => {});
+  return [await binFor(agentId), ...LOGIN[agentId]];
+}
+
+// 로그인했으면 예전 연결 테스트 결과를 지워 로그인 상태를 새로 읽게 한다
+export function loggedIn(agentId) {
   recordTest(agentId, null);
-  return { ok: true };
 }
 
 // Microsoft Store 버전(MSIX)은 AI를 직접 설치하지 않고 공식 설치 안내를 연다. 패키지 앱이 실행한 npm은 설치 위치가

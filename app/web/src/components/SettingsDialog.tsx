@@ -53,6 +53,8 @@ import { usePref } from '../prefs';
 import { AgentIcon } from './AgentIcon';
 import { AgentModelPicker } from './SeatPicker';
 import type { PanelId } from '../settings';
+import { LoginDialog } from './LoginDialog';
+import { CliUpdateSettings } from './CliUpdates';
 import { useUpdateCheck } from './Update';
 
 
@@ -105,7 +107,9 @@ function panelConfig(id: PanelId) {
 // 검색 목록: 화면에 적힌 이름보다 사람들이 실제로 찾는 말로 찾을 수 있게 따로 둔다
 const SEARCHABLE: { title: string; description: string; panel: PanelId; icon: IconComponent; keywords?: string }[] = [
   { title: '연결 테스트', description: 'AI가 답하는지 확인합니다', panel: 'agents', icon: CpuChipIcon, keywords: 'claude codex antigravity opencode 로그인 상태' },
+  { title: 'AI 로그인', description: 'Claude·Codex·Antigravity·OpenCode에 앱에서 로그인', panel: 'agents', icon: KeyIcon, keywords: 'login 계정 바꾸기 구독 다시 로그인' },
   { title: 'AI 다시 찾기', description: '새로 설치한 AI를 찾습니다', panel: 'agents', icon: ArrowPathIcon },
+  { title: 'CLI 업데이트', description: 'Claude Code·Codex·OpenCode를 최신 버전으로', panel: 'agents', icon: ArrowPathIcon, keywords: '자동 업데이트 알림 버전 모델 최신 update cli' },
   { title: '메인 AI', description: '새 토론·리뷰·채팅에 먼저 정해지는 AI와 모델', panel: 'agents', icon: SparklesIcon, keywords: '기본 AI 대표' },
   { title: '시작 안내 다시 보기', description: '처음 실행할 때 보는 AI 준비 안내', panel: 'agents', icon: SparklesIcon, keywords: '온보딩 onboarding 처음' },
   { title: 'AI 설치', description: 'Claude, Codex, OpenCode는 앱에서 바로 설치합니다', panel: 'install', icon: ArrowDownTrayIcon, keywords: 'npm 무료 모델' },
@@ -229,6 +233,7 @@ const STATUS: Record<Agent['status'], { label: string; color: 'green' | 'gray' |
 export function AgentRow({ agent }: { agent: Agent }) {
   const { refreshAgents } = useApp();
   const [busy, setBusy] = useState(false);
+  const [login, setLogin] = useState(false); // 로그인 창을 열었는지
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const s = STATUS[agent.status];
 
@@ -243,15 +248,6 @@ export function AgentRow({ agent }: { agent: Agent }) {
       setMessage({ ok: false, text: (e instanceof Error ? e.message : String(e)) });
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function login() {
-    try {
-      const r = await api.login(agent.id);
-      setMessage(r.ok ? { ok: true, text: '브라우저에서 로그인을 마친 뒤 "다시 찾기"를 누르세요.' } : { ok: false, text: r.error ?? '' });
-    } catch (e) {
-      setMessage({ ok: false, text: (e instanceof Error ? e.message : String(e)) });
     }
   }
 
@@ -297,7 +293,16 @@ export function AgentRow({ agent }: { agent: Agent }) {
         (agent.status === 'login' || agent.runnable || unsafe) && (
           <HStack gap={2} align="center">
             {unsafe && <Switch label={`${agent.name} 사용 허용`} isLabelHidden value={agent.allowed} onChange={allow} />}
-            {agent.status === 'login' && <Button label="로그인" variant="primary" size="sm" clickAction={login} />}
+            {agent.loginable && <Button label={['ready', 'error'].includes(agent.status) ? '다시 로그인' : '로그인'} variant={agent.status === 'login' ? 'primary' : 'ghost'} size="sm" onClick={() => setLogin(true)} />}
+            {login && (
+              <LoginDialog
+                agent={agent}
+                onClose={() => {
+                  setLogin(false);
+                  setMessage(null);
+                }}
+              />
+            )}
             {agent.runnable && <Button label="연결 테스트" variant="secondary" size="sm" clickAction={test} isLoading={busy} />}
           </HStack>
         )
@@ -381,6 +386,7 @@ function AgentsPanel() {
           />
         </ActionRow>
       </SettingsCard>
+      <CliUpdateSettings />
     </VStack>
   );
 }

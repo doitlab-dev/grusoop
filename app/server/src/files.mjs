@@ -24,6 +24,8 @@ function byNumber(a, b) {
 const MAX_UNZIPPED_BYTES = 200 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
 const PARSE_TIMEOUT_MS = 60_000;
+// 엑셀은 같은 글을 여러 칸이 함께 가리켜서, 작은 파일도 글로 풀면 몇백 배로 커질 수 있다. 풀면서 센다.
+const MAX_SHEET_CHARS = 10_000_000;
 
 async function checkZip(buffer) {
   let zip;
@@ -79,7 +81,8 @@ async function readText(name, buffer) {
       return (await mammoth.extractRawText({ buffer })).value;
     case 'pdf':
       // Chrome(Skia)이 만든 PDF는 한글 글꼴의 띄어쓰기를 U+0001로 적어 두는 경우가 있다. 글자로 쓰이지 않는 제어 문자는 띄어쓰기로 바꾼다
-      return (await pdfParse(buffer)).text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
+      // Buffer를 그대로 넘기면 어떤 PDF는 앱을 켜고 처음 읽을 때 'bad XRef entry'로 실패한다. Uint8Array로 바꾸면 읽힌다
+      return (await pdfParse(Uint8Array.from(buffer))).text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ');
     case 'pptx': {
       const zip = checked;
       const slides = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f)).sort(byNumber);
@@ -92,6 +95,12 @@ async function readText(name, buffer) {
       const strings = shared ? [...(await shared.async('string')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => xmlText(m[1], 't')) : [];
       const sheets = Object.keys(zip.files).filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f)).sort(byNumber);
       const out = [];
+      let chars = 0;
+      const count = (t) => {
+        chars += t.length + 3;
+        if (chars > MAX_SHEET_CHARS) throw new Error('엑셀의 글이 너무 많아 읽지 않았습니다. 필요한 시트만 따로 저장해 주세요.');
+        return t;
+      };
       for (const [i, f] of sheets.entries()) {
         const xml = await zip.file(f).async('string');
         const rows = [...xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map((row) =>
@@ -100,7 +109,7 @@ async function readText(name, buffer) {
             .map(([, attrs, inner = '']) => {
               const v = inner.match(/<v>([^<]*)<\/v>/)?.[1];
               const t = inner.match(/<t[^>]*>([^<]*)<\/t>/)?.[1];
-              return /t="s"/.test(attrs) ? strings[Number(v)] ?? '' : t ?? v ?? '';
+              return count(/t="s"/.test(attrs) ? strings[Number(v)] ?? '' : t ?? v ?? '');
             })
             .join(' | '),
         );

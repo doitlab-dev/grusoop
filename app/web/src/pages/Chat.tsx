@@ -1,6 +1,6 @@
 // CLI 채팅: 이 PC에 설치된 AI CLI를 실행해 채팅 화면으로 대화한다. 주소에 id가 없으면 새 채팅이다.
 // 답은 CLI가 쓰는 대로 실시간으로 보이고, 실행한 명령과 진행 단계는 터미널 모양의 실행 기록으로 보여 준다.
-// 쓰기 모드를 지원하는 AI는 작업 폴더 안에서 기획 문서를 만들고 고친다. 만든 파일은 오른쪽 작업 폴더 칸에 보인다.
+// 쓰기 모드를 지원하는 AI는 작업 폴더 안에서 기획 문서를 만들고 고친다. 만든 문서는 오른쪽 칸에 바로 보인다.
 // 대화 중에 AI를 바꾸면 다음 메시지부터 바뀐 AI가 앞선 대화를 이어받아 답한다.
 // 위쪽 탭으로 같은 작업 폴더를 앱 안 터미널(각 AI의 CLI 화면 그대로)로 열 수 있다. 새 채팅은 설정의 '에이전트 열기 방식'으로 시작한다.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -14,7 +14,6 @@ import { IconButton } from '@astryxdesign/core/IconButton';
 import { SafeMarkdown as Markdown } from '../components/SafeMarkdown';
 import {
   ArrowUpIcon,
-  ChatBubbleOvalLeftEllipsisIcon,
   ChevronDownIcon,
   CommandLineIcon,
   FolderIcon,
@@ -41,6 +40,7 @@ import {
   type DebateHandoff,
   type Handoff,
   type Seat,
+  type WorkFile,
   viewFor,
 } from '../api';
 import { useApp, usableAgents } from '../state';
@@ -106,7 +106,8 @@ export function Chat({ id }: { id?: string }) {
   const [handoff, setHandoff] = useState<Handoff | DebateHandoff | null>(null); // 문서 리뷰나 토론에서 넘어온 작업
   const review = handoff?.kind === 'review' ? handoff : null;
   const [termGo, setTermGo] = useState(false); // 리뷰에서 넘어온 터미널: 사용자가 '터미널에서 수정 맡기기'를 눌렀는지
-  const [panel, setPanel] = useState(false); // 오른쪽 작업 폴더 칸 (기본은 접어 둔다)
+  const [panel, setPanel] = useState<boolean | null>(null); // 오른쪽 문서 칸을 열고 닫은 것 (null이면 이 채팅에서 만든 문서가 있을 때 연다)
+  const [files, setFiles] = useState<WorkFile[] | null>(null); // 작업 폴더의 파일
   const filesTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -160,6 +161,18 @@ export function Chat({ id }: { id?: string }) {
       () => setMissing(true),
     );
   }, [id, refreshHistory]);
+
+  useEffect(() => {
+    if (!id || !workspace) return;
+    let alive = true;
+    api
+      .chatFiles(id)
+      .then((list) => alive && setFiles(list))
+      .catch(() => alive && setFiles((f) => f ?? []));
+    return () => {
+      alive = false;
+    };
+  }, [id, workspace, filesKey]);
 
   // 새 채팅은 첫 AI(메인 AI)로 시작한다
   useEffect(() => {
@@ -260,6 +273,9 @@ export function Chat({ id }: { id?: string }) {
 
   const folderName = workspace ? shortPath(workspace) : null;
   const fresh = !id; // 아직 시작하지 않은 새 채팅
+  // 원래 파일이 많던 폴더를 골랐을 때 엉뚱한 문서가 열리지 않게, 이 채팅이 생긴 뒤에 바뀐 파일이 있을 때만 저절로 연다
+  const made = Boolean(review?.copy) || Boolean(createdAt && files?.some((f) => f.mtime >= createdAt));
+  const paneOpen = panel ?? (made && window.innerWidth >= 1100);
   const noAgents = agents && !usable.length;
 
   // 입력창: 첨부(+), 파일 쓰기 표시, 둥근 보내기(답을 쓰는 중이면 중지)
@@ -342,36 +358,35 @@ export function Chat({ id }: { id?: string }) {
 
   return (
     <Shell title="작업실" bare>
-      <div className="ws">
-        <header className="ws-head">
+      <div className="split">
+      <div className="split-main ws">
+        <header className={fresh ? 'ws-head' : 'ws-head room'}>
           {seat && !fresh && <SeatPill seat={seat} onChange={setSeat} />}
+          {!fresh && (
+            <h1 className="ws-title" title={[title, createdAt && new Date(createdAt).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(' · ')}>
+              {title}
+            </h1>
+          )}
           <div className="ws-tools">
-            <div className="ws-toggle" role="group" aria-label="보기 방식">
+            <div className="ws-toggle" role="group" aria-label="보기 방식" title={writable && (seat?.agentId === 'claude' || seat?.agentId === 'codex') ? '채팅과 터미널이 같은 세션을 씁니다' : undefined}>
               {(
                 [
-                  ['chat', '채팅', ChatBubbleOvalLeftEllipsisIcon],
-                  ['terminal', '터미널', CommandLineIcon],
+                  ['chat', '채팅'],
+                  ['terminal', '터미널'],
                 ] as const
-              ).map(([v, label, Icon]) => (
-                <button key={v} type="button" aria-label={label} title={label} aria-pressed={view === v} onClick={() => setPicked(v)}>
-                  <Icon width={16} height={16} aria-hidden="true" />
+              ).map(([v, label]) => (
+                <button key={v} type="button" aria-pressed={view === v} onClick={() => setPicked(v)}>
+                  {label}
                 </button>
               ))}
             </div>
             {id && workspace && (
-              <button type="button" className="ws-icon" aria-label="작업 폴더" title="작업 폴더" aria-pressed={panel} onClick={() => setPanel(!panel)}>
+              <button type="button" className="ws-icon" aria-label="문서 칸" title={paneOpen ? '문서 칸 닫기' : '문서 칸 열기'} aria-pressed={paneOpen} onClick={() => setPanel(!paneOpen)}>
                 <ViewColumnsIcon width={18} height={18} aria-hidden="true" />
               </button>
             )}
           </div>
         </header>
-        {!fresh && (
-          <div className="ws-date">
-            {title && <span className="ws-title">{title}</span>}
-            {createdAt && ` · ${new Date(createdAt).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`}
-            {writable && (seat?.agentId === 'claude' || seat?.agentId === 'codex') && ' · 채팅과 터미널이 같은 세션'}
-          </div>
-        )}
 
         <div className="ws-body">
           <div className="ws-col">
@@ -479,8 +494,9 @@ export function Chat({ id }: { id?: string }) {
               </>
             )}
           </div>
-          {panel && id && workspace && seat && <WorkFolder chatId={id} workspace={workspace} refreshKey={filesKey} seat={seat} />}
         </div>
+      </div>
+      {paneOpen && id && workspace && seat && <WorkFolder chatId={id} workspace={workspace} files={files} seat={seat} review={review} />}
       </div>
     </Shell>
   );
@@ -653,7 +669,7 @@ function HandoffPanel({
   terminalOpen: boolean;
   onStartTerminal: () => void;
 }) {
-  const { agents } = useApp();
+  const { agents, go } = useApp();
   const [error, setError] = useState<string | null>(null);
   const [showItems, setShowItems] = useState(!h.started);
   const writable = Boolean(agents?.find((a) => a.id === seat.agentId)?.writable);
@@ -759,6 +775,25 @@ function HandoffPanel({
                 <Button label={`터미널에서 ${seat.label}에게 수정 맡기기`} variant="primary" icon={<CommandLineIcon width={16} height={16} />} onClick={onStartTerminal} isDisabled={!writable} />
                 <Text type="supporting" color="secondary">
                   수정 지시가 터미널 첫 입력으로 들어갑니다. CLI가 묻는 권한 확인은 터미널에서 직접 답하세요.
+                </Text>
+              </HStack>
+            )}
+            {h.started && (
+              <HStack gap={2} align="center" wrap="wrap">
+                <Button
+                  label="리뷰어에게 반영 확인받기"
+                  variant="secondary"
+                  size="sm"
+                  isDisabled={busy}
+                  clickAction={() =>
+                    act(async () => {
+                      const r = await api.recheckChat(chatId);
+                      go(`review/${r.reviewId}`);
+                    })
+                  }
+                />
+                <Text type="supporting" color="secondary">
+                  의견을 낸 AI가 고친 파일을 다시 보고 해결됐는지 알려 줍니다.
                 </Text>
               </HStack>
             )}

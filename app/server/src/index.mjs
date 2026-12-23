@@ -1,17 +1,20 @@
+import os from 'node:os';
 import express from 'express';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { detectAgents, installAgent, stopAllAgents, listModels, setAgentAllowed, startLogin, testAgent, usageSummary } from './agents.mjs';
-import { busyChats, resumeAfterRestart as resumeChats, chatFile, chatFiles, chatInfo, checkFolder, forgetChat, loadChat, makeHandoffCopy, openAppTerminal, openChatFolder, openChatTerminal, renameChat, runHandoff, runningChats, send, setHandoffFolder, startChat, startDebateHandoff, startHandoff, stopChat, WORKSPACE_DEFAULT } from './chat.mjs';
+import { cliUpdates, startCliUpdates, updateCli } from './cli-updates.mjs';
+import { detectAgents, installAgent, stopAllAgents, listModels, loggedIn, loginCommand, setAgentAllowed, testAgent, usageSummary } from './agents.mjs';
+import { busyChats, resumeAfterRestart as resumeChats, chatFile, chatFiles, chatInfo, checkFolder, forgetChat, handoffResult, loadChat, makeHandoffCopy, openAppTerminal, openChatFolder, openChatTerminal, renameChat, runHandoff, runningChats, send, setHandoffFolder, startChat, startDebateHandoff, startHandoff, stopChat, WORKSPACE_DEFAULT } from './chat.mjs';
 import { pickFolder } from './system.mjs';
-import { chatTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, streamTerminal, writeTerminal } from './terminal.mjs';
+import { anyTerminal, chatTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, startTerminal, streamTerminal, writeTerminal } from './terminal.mjs';
 import { busyDebates, resumeAfterRestart as resumeDebates, continueDebate, debateContext, draftsFromDebate, qnaFromDebate, forgetDebate, getDebate, interject, loadDebate, renameDebate, replaceSeat, requestStop, resumeDebate, runningDebates, startDebate } from './debate.mjs';
 import { extractText, markdownToDocx, reviewItemsToDocx } from './files.mjs';
 import { stream, streamNotices } from './hub.mjs';
 import { busyIdeations, continueIdeation, forgetIdeation, ideationInfo, loadIdeation, renameIdeation, runningIdeations, sayIdeation, startIdeation, stopIdeation, wrapIdeation } from './ideation.mjs';
 import { exportConfluence, exportJira, exportNotion, importFromUrl, integrationStatus, jiraIssueTypes, updateIntegrations } from './integrations.mjs';
-import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck, setSkipNote } from './review.mjs';
+import { busyReviews, resumeAfterRestart as resumeReviews, choose, discardCandidates, forgetReview, loadReview, refine, renameReview, resumeReview, retryReviewer, reviewInfo, revise, runningReviews, startReview, checkVersion, stopCheck, setSkipNote, importAndCheck } from './review.mjs';
+import { decideConflict, findConflicts, runSimulation, simToItems, stopExtras, suggestCases } from './reviewExtras.mjs';
 import { deleteShareComment, forgetShare, setShare, shareComments, shareStatus } from './share.mjs';
 import { deleteLibraryItem, listLibrary, saveLibraryItem } from './library.mjs';
 import { createProject, deleteProject, forgetOrganize, getOrganize, getDecision, listDecisions, renameProject, saveDecision, searchHistory, setRecordPinned, setRecordProject } from './organize.mjs';
@@ -85,19 +88,29 @@ const wrap = (fn) => (req, res) =>
 app.get('/api/agents', wrap(async (_req, res) => res.json(await detectAgents())));
 app.get('/api/agents/:id/models', wrap(async (req, res) => res.json(await listModels(req.params.id))));
 app.post('/api/agents/:id/test', wrap(async (req, res) => res.json(await testAgent(req.params.id, req.body.model))));
-app.post('/api/agents/:id/login', wrap(async (req, res) => res.json(startLogin(req.params.id))));
+// 로그인 명령을 빈 임시 위치의 터미널에서 돌린다. 같은 AI의 로그인 창이 이미 있으면 끝내고 새로 연다
+app.post('/api/agents/:id/login', wrap(async (req, res) => {
+  const { id } = req.params;
+  const argv = await loginCommand(id);
+  const term = startTerminal({ chatId: `login:${id}`, dir: os.tmpdir(), argv, cols: req.body?.cols, rows: req.body?.rows, onExit: (code) => code === 0 && loggedIn(id) });
+  res.json({ termId: term.id });
+}));
 app.post('/api/agents/:id/install', wrap(async (req, res) => res.json(await installAgent(req.params.id))));
 app.put('/api/agents/:id/allow', wrap(async (req, res) => {
   await setAgentAllowed(req.params.id, Boolean(req.body?.allowed));
   res.json({ ok: true });
 }));
+// AI CLI 업데이트 (?force=1: 지금 다시 확인)
+const cliBusy = () => activeWork().length > 0 || anyTerminal();
+app.get('/api/cli-updates', wrap(async (req, res) => res.json(await cliUpdates({ force: req.query.force === '1' }))));
+app.post('/api/cli-updates/:id', wrap(async (req, res) => res.json(await updateCli(req.params.id, cliBusy))));
 app.get('/api/usage', wrap(async (_req, res) => res.json(usageSummary())));
 
 // 앱 설정 (처음 실행 안내, 메인 AI, CLI 채팅 작업 폴더 위치). workspaceDefault는 바꾸지 않았을 때의 위치
 const withDefaults = (s) => ({ ...s, workspaceDefault: WORKSPACE_DEFAULT });
 app.get('/api/settings', wrap(async (_req, res) => res.json(withDefaults(await getSettings()))));
 app.put('/api/settings', wrap(async (req, res) => {
-  const { onboarded, mainAgent, workspaceRoot, agentView, agentViews, terminalIdleMinutes, seenWhatsNew } = req.body ?? {};
+  const { onboarded, mainAgent, workspaceRoot, agentView, agentViews, terminalIdleMinutes, seenWhatsNew, cliUpdates: cliMode } = req.body ?? {};
   const view = (v) => (v === 'terminal' ? 'terminal' : 'chat');
   const patch = {};
   if (onboarded !== undefined) patch.onboarded = Boolean(onboarded);
@@ -109,6 +122,10 @@ app.put('/api/settings', wrap(async (req, res) => {
   if (terminalIdleMinutes !== undefined) {
     if (![0, 10, 30, 60, 120].includes(terminalIdleMinutes)) throw new Error('터미널 자동 종료 시간은 끄기, 10분, 30분, 1시간, 2시간 중에 고르세요.');
     patch.terminalIdleMinutes = terminalIdleMinutes;
+  }
+  if (cliMode !== undefined) {
+    if (!['off', 'notify', 'auto'].includes(cliMode)) throw new Error('CLI 업데이트는 끔, 업데이트 알림, 자동 업데이트 중에 고르세요.');
+    patch.cliUpdates = cliMode;
   }
   if (agentViews !== undefined) patch.agentViews = Object.fromEntries(Object.entries(agentViews ?? {}).map(([id, v]) => [String(id), view(v)]));
   res.json(withDefaults(await saveSettings(patch)));
@@ -243,8 +260,8 @@ app.get('/api/debates/:id/stream', async (req, res) => {
 app.get('/api/debates/:id', wrap(async (req, res) => {
   const s = await loadDebate(req.params.id);
   if (!s) return res.status(404).json({ error: '토론을 찾을 수 없습니다.' });
-  const { topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images = [], drafts = null, qna = null, conclusions = [] } = s;
-  res.json({ id: s.id, topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images, drafts, qna, conclusions });
+  const { topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images = [], drafts = null, qna = null, conclusions = [], fromReview = null } = s;
+  res.json({ id: s.id, topic, participants, rounds, order, moderator, status, transcript, summary, createdAt, images, drafts, qna, conclusions, fromReview });
 }));
 app.post('/api/debates/:id/continue', wrap(async (req, res) => {
   const s = await loadDebate(req.params.id);
@@ -320,6 +337,19 @@ app.put('/api/reviews/:id/skip-note', onReview((s, body) => setSkipNote(s, body)
 app.post('/api/reviews/:id/retry', onReview((s, body) => retryReviewer(s, body.key, body.seat)));
 // 수정본에 고른 의견이 반영됐는지 리뷰어에게 다시 확인받는다
 app.post('/api/reviews/:id/check', onReview((s, body) => checkVersion(s, body.n)));
+// 밖에서 고친 파일을 올려, 의견을 낸 AI에게 반영됐는지 확인받는다
+app.post('/api/reviews/:id/file', onReview(async (s, body) => {
+  const fileName = String(body.name ?? '');
+  await importAndCheck(s, async () => ({ fileName, text: await extractText(fileName, Buffer.from(String(body.base64 ?? ''), 'base64')), itemIds: body.itemIds }));
+}));
+// 엇갈린 의견 찾기, 토론 결론 붙이기
+app.post('/api/reviews/:id/conflicts', onReview((s) => findConflicts(s)));
+app.post('/api/reviews/:id/conflicts/decide', onReview((s, body) => decideConflict(s, body)));
+// 모의실험: 상황 만들기, 답 견주기, 갈린 상황을 의견으로 넘기기
+app.post('/api/reviews/:id/sim/cases', onReview((s) => suggestCases(s)));
+app.post('/api/reviews/:id/sim/run', onReview((s, body) => runSimulation(s, body)));
+app.post('/api/reviews/:id/sim/items', onReview((s, body) => simToItems(s, body)));
+app.post('/api/reviews/:id/extras/stop', onReview((s, body) => stopExtras(s, body.kind === 'sim' ? 'sim' : 'conflicts')));
 app.post('/api/reviews/:id/check/stop', onReview((s) => stopCheck(s)));
 // 고른 의견을 새 CLI 채팅(또는 터미널)으로 넘긴다. 복사본은 채팅 화면에서 사용자가 확인한 뒤 만든다.
 app.post('/api/reviews/:id/handoff', wrap(async (req, res) => {
@@ -356,6 +386,13 @@ const onChat = (fn) =>
     if (!s) throw new Error('채팅을 찾을 수 없습니다.');
     res.json((await fn(s, req)) ?? { ok: true });
   });
+// 작업실에서 고친 복사본을 원래 리뷰로 돌려보내 확인받는다
+app.post('/api/chats/:id/recheck', onChat(async (s) => {
+  const review = s.handoff?.kind === 'review' ? await loadReview(s.handoff.reviewId) : null;
+  if (!review) throw new Error('원래 리뷰를 찾을 수 없습니다. 지웠다면 확인받을 수 없습니다.');
+  await importAndCheck(review, () => handoffResult(s, review));
+  return { reviewId: review.id };
+}));
 app.post('/api/chats/:id/stop', onChat((s) => stopChat(s)));
 app.post('/api/chats/:id/handoff/folder', onChat((s, req) => setHandoffFolder(s, req.body?.folder)));
 app.post('/api/chats/:id/handoff/copy', onChat((s) => makeHandoffCopy(s)));
@@ -466,6 +503,7 @@ export function startServer(port) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, '127.0.0.1', () => {
       resumeAfterUpdate();
+      startCliUpdates(cliBusy);
       resolve(server.address().port);
     });
     server.once('error', reject);

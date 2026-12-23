@@ -4,10 +4,17 @@ import path from 'node:path';
 import { runAgent } from './agents.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { cleanDoc, createSession, emit, extractJson, revive } from './hub.mjs';
+import { decidedConflicts, decidedLines, decisionLines, decisionOf, extrasBusy, extrasInfo, namedDecisions, pickDecisions } from './reviewExtras.mjs';
+import { setRecordProject } from './organize.mjs';
 import { fence } from './promptGuard.mjs';
 import { dropLive, getHistory, loadImages, loadLive, renameHistory, restartMarker, saveHistory, saveImages, saveSource, seatAgents, seatGuide, updateHistoryData } from './store.mjs';
 
 const reviews = new Map();
+// 고친 파일을 읽어 들이는 중인 리뷰. 읽는 동안 지우거나 고치거나 또 올리지 못하게 막는다.
+const importing = new Set();
+
+// AI가 일하고 있거나 파일을 들여오는 중
+const working = (s) => s.status === 'reviewing' || s.status === 'revising' || Boolean(s.retrying?.length) || Boolean(s.checking) || importing.has(s.id) || extrasBusy(s.id);
 
 // 한 번에 리뷰어에게 보내는 문서 길이. 이보다 길면 목차 기준으로 나눠 검토한다.
 const PART_LIMIT = 30000;
@@ -52,8 +59,11 @@ export async function loadReview(id) {
   const live = reviews.get(id);
   if (live) return live;
   const rec = await getHistory(id);
+  // 읽는 동안 다른 요청이 먼저 불러왔으면 그 세션을 함께 쓴다 (화면이 듣는 세션과 일하는 세션이 갈라지지 않게)
+  if (reviews.has(id)) return reviews.get(id);
   if (!rec || rec.kind !== 'review') return null;
   const d = rec.data;
+  const versions = versionsOf(d);
   const session = {
     ...revive({ id: rec.id, kind: 'review', createdAt: rec.createdAt, events: [] }),
     title: rec.title,
@@ -67,10 +77,15 @@ export async function loadReview(id) {
     parts: d.parts ?? 1,
     source: d.source ?? null,
     sourcePath: d.sourcePath ?? null,
-    versions: versionsOf(d),
+    versions,
     skipNotes: d.skipNotes ?? {},
+    mode: d.mode ?? 'review',
+    decisions: d.decisions ?? [],
+    conflicts: d.conflicts ?? null,
+    sim: d.sim ?? null,
     candidates: null,
-    status: 'done',
+    // 모의실험에서 넘긴 의견만 있고 아직 고치지 않은 기록은 의견을 고를 차례다
+    status: versions.length || d.mode === 'simulate' || !d.items?.length ? 'done' : 'selecting',
   };
   reviews.set(id, session);
   return session;
@@ -121,6 +136,7 @@ export function reviewInfo(s) {
     // 반영 확인 중인 수정본 번호와 마지막 확인 오류
     checking: s.checking ? s.checking.n : null,
     checkError,
+    ...extrasInfo(s),
   };
 }
 
@@ -128,7 +144,7 @@ export function reviewInfo(s) {
 // AI가 지금 일하고 있는 리뷰 (검토, 다시 검토, 문서 수정)
 export function busyReviews() {
   return [...reviews.values()]
-    .filter((s) => s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length || s.checking)
+    .filter(working)
     .map((s) => ({ id: s.id, title: s.title ?? s.docName }));
 }
 
@@ -160,7 +176,7 @@ export function renameReview(id, title) {
 // 리뷰어나 수정 담당 AI가 아직 쓰고 있는 리뷰는 지우지 않는다
 export function forgetReview(id) {
   const s = reviews.get(id);
-  if (s && (s.status === 'reviewing' || s.status === 'revising' || s.retrying?.length || s.checking)) {
+  if (s && working(s)) {
     throw new Error('AI가 아직 작업 중인 리뷰는 지울 수 없습니다. 끝나거나 멈춘 뒤에 지우세요.');
   }
   reviews.delete(id);
@@ -168,9 +184,11 @@ export function forgetReview(id) {
 
 // divide: 긴 문서를 나눈 부분들을 리뷰어에게 나눠 맡긴다 (꺼져 있으면 모든 리뷰어가 모든 부분을 본다)
 // source: 올린 원본 파일({ name, base64 }), sourcePath: 데스크톱 앱에서 그 파일이 있던 경로. 둘 다 없으면(붙여넣은 글, 링크) 글로만 고친다.
-export async function startReview({ docName, docText, request = '', context = '', reviewers, images = [], divide = false, source, sourcePath }) {
+export async function startReview({ docName, docText, request = '', context = '', reviewers, images = [], divide = false, source, sourcePath, decisionIds = [], projectId = null, mode = 'review' }) {
   if (!docText?.trim()) throw new Error('리뷰할 문서 내용이 없습니다.');
   if (!reviewers?.length) throw new Error('리뷰어를 1명 이상 선택하세요.');
+  const simulate = mode === 'simulate';
+  if (simulate && reviewers.length < 2) throw new Error('모의실험은 AI가 둘 이상이어야 답을 견줄 수 있습니다.');
   const session = createSession('review', {
     docName: docName || '붙여넣은 문서',
     docText,
@@ -181,23 +199,29 @@ export async function startReview({ docName, docText, request = '', context = ''
     items: [],
     versions: [],
     candidates: null,
+    // 검토할 때 대조할 지난 결정 (고른 때의 내용을 그대로 남긴다)
+    decisions: simulate ? [] : await pickDecisions(decisionIds),
+    mode: simulate ? 'simulate' : 'review',
     divide: Boolean(divide),
     parts: splitDoc(docText).length,
-    status: 'reviewing',
+    status: simulate ? 'done' : 'reviewing',
   });
   session.images = await saveImages(session.id, images);
   session.source = source?.base64 ? await saveSource(session.id, source) : null;
   session.sourcePath = session.source && typeof sourcePath === 'string' && path.isAbsolute(sourcePath) ? sourcePath : null;
   reviews.set(session.id, session);
-  launch(session);
+  if (projectId) await setRecordProject(session.id, String(projectId)).catch(() => {});
+  // 모의실험은 검토하지 않고 기록만 만들어 둔다. 사례 만들기와 답 견주기는 화면에서 시작한다
+  if (simulate) await saveRecord(session);
+  else launch(session);
   // 붙여넣은 글은 파일 이름이 없어 첫 리뷰어가 내용으로 제목을 짓는다
   if (!source?.base64 && session.docName === '붙여넣은 문서') {
     summarizeTitle(session.reviewers[0], docText.slice(0, 4000))
       .then(async (t) => {
         if (!t || session.title || reviews.get(session.id) !== session) return;
         renameReview(session.id, t);
-        // 제목이 오기 전에 이미 기록으로 저장된 리뷰면 기록 파일 이름도 바꾼다
-        if (session.versions?.length) await renameHistory(session.id, t);
+        // 제목이 오기 전에 이미 기록으로 저장된 리뷰면 기록 파일 이름도 바꾼다 (기록이 없으면 아무 일도 하지 않는다)
+        await renameHistory(session.id, t);
       })
       .catch(() => {});
   }
@@ -300,13 +324,15 @@ function reviewPrompt(session, r, part, total) {
     session.request ? `작성자의 요청: ${session.request}` : '',
     session.context ? `\n아래 참고 자료(서비스 맥락·정책 등)와 문서가 어긋나는 곳도 찾아 주세요. 참고 자료 자체는 검토 대상이 아닙니다.\n${f.wrap('참고 자료', session.context.slice(0, 40000))}` : '',
     session.images?.length ? `화면 시안 등 이미지 ${session.images.length}장이 함께 첨부되어 있습니다. 문서 내용과 이미지가 어긋나는 곳도 찾아 주세요.` : '',
+    ...decisionLines(session, f),
     split ? `\n문서가 길어 ${total}부분으로 나눠 검토합니다. 아래 목차로 전체 구조를 참고하고, 지금 받은 부분만 검토하세요.\n${f.wrap('문서 목차', outline(session.docText))}` : '',
     '\n' +
       (split
         ? f.wrap(`문서 ${session.docName} — ${part.index + 1}/${total}부분${part.title ? ` (${part.title})` : ''}`, part.text)
         : f.wrap(`문서 ${session.docName}`, part.text)),
     '\n문서의 문제점과 개선점을 찾아 아래 형식의 JSON 배열 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
-    '[{"severity": "중요|보통|제안", "location": "해당 섹션 번호나 제목", "issue": "무엇이 문제이고 어떻게 고치면 좋은지 1~2문장"}]',
+    '[{"severity": "중요|보통|제안", "location": "해당 섹션 번호나 제목", "quote": "문제가 되는 문장", "issue": "무엇이 문제이고 어떻게 고치면 좋은지 1~2문장"' + (session.decisions?.length ? ', "decision": "어긋나는 결정 번호(D1 등), 없으면 빈 문자열"' : '') + '}]',
+    'quote에는 문서에 있는 문장을 한 글자도 바꾸지 말고 그대로 옮기세요(120자 안쪽). 빠진 내용처럼 가리킬 문장이 없으면 빈 문자열로 두세요.',
     `의견은 ${split ? '2~6' : '3~8'}개, 중요한 것부터. 문서에 없는 내용을 지어내지 마세요.`,
   ]
     .filter(Boolean)
@@ -349,10 +375,15 @@ async function reviewOne(session, r, attempt = 0) {
         id: `${prefix}-${i + 1}`,
         reviewer: r.key,
         severity: ['중요', '보통', '제안'].includes(x.severity) ? x.severity : '보통',
-        location: x.location ?? '',
-        text: x.issue,
+        // AI가 섹션 번호를 숫자로 주기도 한다
+        location: String(x.location ?? ''),
+        text: decisionOf(session, x.decision) ? namedDecisions(session, String(x.issue)) : String(x.issue),
+        // 의견이 가리키는 문장. 화면에서 문서의 그 자리를 색칠한다 (문서에 없으면 화면이 무시한다)
+        ...(typeof x.quote === 'string' && x.quote.trim() && { quote: x.quote.trim().slice(0, 300) }),
+        // 지난 결정과 어긋난다는 의견이면 그 결정의 토론 id
+        ...(decisionOf(session, x.decision) && { decision: decisionOf(session, x.decision) }),
       }));
-    session.items = session.items.filter((it) => it.reviewer !== r.key).concat(items);
+    session.items = session.items.filter((it) => it.reviewer !== r.key || it.id.startsWith('sim-')).concat(items);
     emit(session, { type: 'reviewer-done', reviewer: r.key, items, raw: items.length ? undefined : raws.join('\n\n') });
   } catch (err) {
     emit(session, { type: 'reviewer-error', reviewer: r.key, message: err.message, limited: Boolean(err.limited) });
@@ -372,6 +403,7 @@ export function retryReviewer(session, key, seat) {
   if (session.status !== 'selecting') throw new Error('의견을 고르는 단계에서만 다시 검토할 수 있습니다.');
   const r = session.reviewers.find((x) => x.key === key);
   if (!r) throw new Error('리뷰어를 찾을 수 없습니다.');
+  if (extrasBusy(session.id) || importing.has(session.id)) throw new Error('다른 작업을 하고 있습니다. 끝난 뒤에 다시 검토해 주세요.');
   if (session.retrying?.includes(key)) throw new Error('이 리뷰어는 이미 다시 검토하고 있습니다.');
   if (seat?.agentId) Object.assign(r, { agentId: seat.agentId, model: seat.model ?? '', label: seat.label ?? seat.agentId });
   session.retrying = [...(session.retrying ?? []), key];
@@ -379,6 +411,9 @@ export function retryReviewer(session, key, seat) {
   reviewOne(session, r, session.attempts)
     .then(() => {
       markCommon(session.items);
+      // 의견이 새로 왔으니 전에 찾은 엇갈림은 맞지 않는다. 토론으로 정한 결론은 남긴다
+      const settled = (session.conflicts ?? []).filter((c) => c.decided);
+      session.conflicts = settled.length ? settled : null;
       emit(session, { type: 'reviews-done', items: session.items });
     })
     .catch((err) => emit(session, { type: 'reviewer-error', reviewer: key, message: err.message }))
@@ -396,13 +431,14 @@ const EDIT_RULES = [
   '- 정책 결정이 필요한 값(횟수, 기간, 금액 등)은 지어내지 말고 [대괄호]로 비워 두세요.',
 ];
 
-function revisePrompt(session, selected, extra) {
+function revisePrompt(session, selected, extra, baseText) {
   const f = fence();
   return [
     '당신은 기획 문서를 고치는 편집자입니다. 아래 문서에 선택된 리뷰 의견만 반영해 수정하세요.',
     f.rule,
-    '\n' + f.wrap(`원본 문서 ${session.docName}`, session.docText.slice(0, 60000)),
+    '\n' + f.wrap(`고칠 문서 ${session.docName}`, baseText.slice(0, 60000)),
     '\n' + f.wrap('반영할 의견', selected.map((s, i) => `${i + 1}. (${s.severity}, ${s.location}) ${s.text}`).join('\n')),
+    ...decidedLines(decidedConflicts(session), f),
     extra ? `\n[추가 지시]\n${extra}` : '',
     ...EDIT_RULES,
   ]
@@ -425,16 +461,21 @@ function refinePrompt(session, baseText, comments, extra) {
     .join('\n');
 }
 
-// 의견을 골라 원본을 고친다 (처음 수정이거나 '의견 다시 고르기')
-export function revise(session, { itemIds = [], extra = '', editor, editors }) {
+// 의견을 골라 원본을 고친다 (처음 수정이거나 '의견 다시 고르기').
+// base: 수정본 번호를 주면 그 수정본을 이어서 고친다 (덜 된 의견만 다시, 수정본을 모의실험해서 나온 의견)
+export function revise(session, { itemIds = [], extra = '', editor, editors, base = 0 }) {
   if (!['selecting', 'done'].includes(session.status)) throw new Error('지금은 수정할 수 없습니다.');
   const selected = session.items.filter((it) => itemIds.includes(it.id));
   if (!selected.length) throw new Error('반영할 의견을 1개 이상 고르세요.');
+  const from = base ? session.versions.find((v) => v.n === Number(base)) : null;
+  if (base && !from) throw new Error('이어서 고칠 수정본이 없습니다.');
+  // 이어서 고치면 앞서 반영한 의견도 그대로 이 판의 의견이다
+  const ids = [...new Set([...(from?.itemIds ?? []), ...selected.map((it) => it.id)])];
   produce(session, {
     seats: editors ?? [editor],
-    prompt: revisePrompt(session, selected, extra),
-    version: { source: 'items', itemIds, extra, base: 0 },
-    fallback: 'selecting',
+    prompt: revisePrompt(session, selected, extra, from?.text ?? session.docText),
+    version: { source: 'items', itemIds: ids, extra, base: from?.n ?? 0 },
+    fallback: session.versions.length ? 'done' : 'selecting',
   });
 }
 
@@ -459,7 +500,8 @@ function produce(session, { seats, prompt, version, fallback }) {
   if (!editors.length) throw new Error('수정 담당 AI를 고르세요.');
   // 다시 검토가 끝나기 전에 고치면 새로 올 의견이 빠진 채로 고쳐진다
   if (session.retrying?.length) throw new Error('다시 검토하는 리뷰어가 있습니다. 검토가 끝난 뒤에 고쳐 주세요.');
-  if (session.checking) throw new Error('반영을 확인하고 있습니다. 확인이 끝난 뒤에 고쳐 주세요.');
+  if (session.checking || importing.has(session.id)) throw new Error('반영을 확인하고 있습니다. 확인이 끝난 뒤에 고쳐 주세요.');
+  if (extrasBusy(session.id)) throw new Error('엇갈린 의견 찾기나 모의실험을 하고 있습니다. 끝난 뒤에 고쳐 주세요.');
   session.status = 'revising';
   // 다시 시작해도 같은 요청으로 이어서 고칠 수 있게 요청 내용을 세션에 남긴다
   session.producing = { seats: editors, prompt, version, fallback };
@@ -480,6 +522,8 @@ function produce(session, { seats, prompt, version, fallback }) {
     if (!ok.length) {
       session.status = fallback;
       emit(session, { type: 'revise-error', message: results.map((r) => `${r.editor.label}: ${r.error}`).join(' / ') });
+      // 끝난 리뷰로 돌아갔으면 '고치는 중'이던 실시간 파일을 지운다 (다시 켤 때 되살아나지 않게)
+      if (fallback === 'done') dropLive(session.id);
       return;
     }
     if (editors.length === 1) {
@@ -493,6 +537,7 @@ function produce(session, { seats, prompt, version, fallback }) {
     session.producing = null;
     session.status = fallback;
     emit(session, { type: 'revise-error', message: err.message });
+    if (fallback === 'done') dropLive(session.id);
   });
 }
 
@@ -513,6 +558,7 @@ export function discardCandidates(session) {
 }
 
 /* 반영 확인: 수정본에 반영하기로 한 의견을, 그 의견을 낸 리뷰어가 다시 보고 해결됐는지 판정한다 */
+const CHECK_LIMIT = 120000;
 const CHECK_STATES = { 해결: 'resolved', '일부 반영': 'partial', 미해결: 'unresolved' };
 
 function checkPrompt(session, r, items, text) {
@@ -524,7 +570,8 @@ function checkPrompt(session, r, items, text) {
     '아래 [확인할 의견]이 [수정된 문서]에 실제로 반영되었는지만 판정하세요. 새 의견을 내지 마세요.',
     '정책 결정이 필요한 값(횟수, 기간, 금액 등)은 일부러 [대괄호]로 비워 두었습니다. 의견이 요구한 항목이 문서에 생겼다면 값이 비어 있다는 이유만으로 덜 반영됐다고 보지 마세요.',
     '\n' + f.wrap('확인할 의견', items.map((it) => `- id: ${it.id} / (${it.severity}, ${it.location}) ${it.text}`).join('\n')),
-    '\n' + f.wrap(`수정된 문서 ${session.docName}`, text.slice(0, 60000)),
+    '\n' + f.wrap(`수정된 문서 ${session.docName}`, text.slice(0, CHECK_LIMIT)),
+    text.length > CHECK_LIMIT ? '(문서가 길어 뒷부분은 빠졌습니다. 빠진 부분에 있을 의견은 "일부 반영"으로 하고 이유에 확인하지 못했다고 쓰세요.)' : '',
     '\n아래 형식의 JSON 배열 하나만 출력하세요. 다른 문장은 쓰지 마세요.',
     '[{"id": "의견 id 그대로", "state": "해결|일부 반영|미해결", "reason": "판단 근거 한 문장"}]',
   ]
@@ -538,7 +585,7 @@ export function checkVersion(session, n) {
   if (session.checking) throw new Error('이미 반영을 확인하고 있습니다.');
   const version = session.versions.find((v) => v.n === Number(n)) ?? session.versions[session.versions.length - 1];
   if (!version?.text?.trim()) throw new Error('확인할 수정본 글이 없습니다.');
-  if (version.source !== 'items') throw new Error('의견을 골라 만든 수정본만 반영 확인을 할 수 있습니다.');
+  if (!['items', 'file'].includes(version.source)) throw new Error('의견을 골라 만든 수정본이나 고친 파일만 반영 확인을 할 수 있습니다.');
   const items = session.items.filter((it) => (version.itemIds ?? []).includes(it.id));
   if (!items.length) throw new Error('이 수정본에는 반영하기로 한 의견이 없습니다.');
   // 의견을 낸 리뷰어별로 묶는다 (그 리뷰어가 빠졌으면 첫 리뷰어가 대신 본다)
@@ -585,6 +632,34 @@ export function checkVersion(session, n) {
     });
 }
 
+// 밖에서 고친 파일(작업실 복사본, 직접 손본 문서)의 글을 새 판으로 들여온다. 이어서 checkVersion으로 확인한다.
+// load: 파일을 읽어 { fileName, text, itemIds, chatId }를 돌려주는 함수. 읽기부터 확인 시작까지 한 번에 하나만 한다.
+export async function importAndCheck(session, load) {
+  if (importing.has(session.id)) throw new Error('이미 파일을 확인하고 있습니다. 잠시만 기다려 주세요.');
+  if (session.checking) throw new Error('이미 반영을 확인하고 있습니다.');
+  if (extrasBusy(session.id)) throw new Error('엇갈린 의견 찾기나 모의실험을 하고 있습니다. 끝난 뒤에 확인해 주세요.');
+  importing.add(session.id);
+  try {
+    checkVersion(session, await importVersion(session, await load()));
+  } finally {
+    importing.delete(session.id);
+  }
+}
+
+async function importVersion(session, { fileName, text, itemIds = [], chatId = null }) {
+  if (!['selecting', 'done'].includes(session.status)) throw new Error('의견을 고르는 단계나 수정본이 나온 뒤에 확인할 수 있습니다.');
+  if (session.retrying?.length) throw new Error('다시 검토하는 리뷰어가 있습니다. 끝난 뒤에 확인해 주세요.');
+  if (session.checking) throw new Error('이미 반영을 확인하고 있습니다.');
+  if (!text?.trim()) throw new Error('파일에서 읽을 수 있는 내용이 없습니다.');
+  const ids = session.items.filter((it) => itemIds.includes(it.id)).map((it) => it.id);
+  if (!ids.length) throw new Error('확인할 의견이 없습니다. 반영했는지 볼 의견을 1개 이상 고르세요.');
+  if (text.trim() === session.docText.trim()) throw new Error('원본과 글이 똑같습니다. 고친 파일이 맞는지 확인해 주세요.');
+  // 바뀐 것이 없으면 판을 또 만들지 않고 같은 판을 다시 확인한다
+  const last = session.versions.at(-1);
+  if (last?.source === 'file' && last.text === text && last.itemIds.join() === ids.join()) return last.n;
+  return addVersion(session, { source: 'file', fileName: String(fileName ?? '고친 파일').slice(0, 200), text, itemIds: ids, base: 0, ...(chatId && { chatId }) });
+}
+
 export function stopCheck(session) {
   session.checking?.abort.abort();
 }
@@ -592,12 +667,28 @@ export function stopCheck(session) {
 async function addVersion(session, v) {
   const n = (session.versions.at(-1)?.n ?? 0) + 1;
   const version = { ...v, n, at: new Date().toISOString() };
-  session.versions = [...session.versions, version];
+  const before = session.versions;
+  session.versions = [...before, version];
+  try {
+    await saveRecord(session);
+  } catch (err) {
+    // 저장하지 못한 판을 화면에만 남기지 않는다 (다시 시도하면 새로 저장되게)
+    session.versions = before;
+    throw err;
+  }
   session.candidates = null;
+  session.status = 'done';
+  emit(session, { type: 'revised', n, text: version.text, itemIds: version.itemIds ?? [] });
+  dropLive(session.id);
+  return n;
+}
+
+function saveRecord(session) {
   const latest = session.versions.at(-1);
-  await saveHistory(session, {
+  const n = session.versions.length;
+  return saveHistory(session, {
     title: session.title ?? session.docName,
-    meta: `리뷰어 ${session.reviewers.length}명 · 의견 ${latest.itemIds?.length ?? 0}개 반영${n > 1 ? ` · 수정본 ${n}개` : ''}`,
+    meta: latest ? `리뷰어 ${session.reviewers.length}명 · 의견 ${latest.itemIds?.length ?? 0}개 반영${n > 1 ? ` · 수정본 ${n}개` : ''}` : `모의실험 · AI ${session.reviewers.length}명`,
     data: {
       docName: session.docName,
       docText: session.docText,
@@ -611,13 +702,14 @@ async function addVersion(session, v) {
       items: session.items,
       versions: session.versions,
       skipNotes: session.skipNotes ?? {},
+      mode: session.mode ?? 'review',
+      decisions: session.decisions ?? [],
+      conflicts: session.conflicts ?? null,
+      sim: session.sim ?? null,
       // 예전 화면·공유 기록과 맞추기 위해 마지막 수정본을 revised로도 남긴다
-      revised: { text: latest.text, itemIds: latest.itemIds ?? [], editor: latest.editor },
+      ...(latest && { revised: { text: latest.text, itemIds: latest.itemIds ?? [], editor: latest.editor } }),
     },
   });
-  session.status = 'done';
-  emit(session, { type: 'revised', n, text: version.text, itemIds: version.itemIds ?? [] });
-  dropLive(session.id);
 }
 
 // 미반영 사유: 고르지 않은 의견에 왜 반영하지 않았는지 적어 둔다. 의견 내보내기·공유에도 같이 나간다.

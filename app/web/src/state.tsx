@@ -14,6 +14,7 @@ interface AppState {
   roles: Role[]; // 페르소나
   setRoles: (list: Role[]) => Promise<void>;
   models: (agentId: string) => Promise<Model[]>;
+  resetModels: () => void; // CLI를 업데이트한 뒤 모델 목록을 다시 받게 한다
   history: HistoryEntry[];
   refreshHistory: () => void;
   route: string[];
@@ -41,7 +42,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [roles, setRoleState] = useState<Role[]>([]);
   const [route, setRoute] = useState(parseHash);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const modelCache = useRef(new Map<string, Promise<Model[]>>());
+  const [modelCache, setModelCache] = useState(() => new Map<string, Promise<Model[]>>());
   const [notices, setNotices] = useState<Notice[]>([]);
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -67,7 +68,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    api.settings().then(setSettings).catch(() => setSettings({ onboarded: true, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30 }));
+    api.settings().then(setSettings).catch(() => setSettings({ onboarded: true, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30, cliUpdates: 'off' }));
     // 서버가 처음에 답하지 못해도 '불러오는 중'에 멈추지 않게 빈 목록으로 둔다
     refreshAgents().catch(() => setDetected((d) => d ?? []));
     api.personas().then(setPersonaState).catch(() => {});
@@ -123,13 +124,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const dismissNotice = useCallback((n: Notice) => setNotices((list) => list.filter((x) => x !== n)), []);
 
   const models = useCallback((agentId: string) => {
-    let p = modelCache.current.get(agentId);
+    let p = modelCache.get(agentId);
     if (!p) {
       p = api.models(agentId).catch(() => []);
-      modelCache.current.set(agentId, p);
+      modelCache.set(agentId, p);
     }
     return p;
-  }, []);
+  }, [modelCache]);
+  const resetModels = useCallback(() => setModelCache(new Map()), []);
 
   const setRoles = useCallback(async (list: Role[]) => {
     await api.saveRoles(list);
@@ -146,7 +148,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <Ctx.Provider value={{ settings, saveSettings, agents, refreshAgents, personas, setPersonas, roles, setRoles, models, history, refreshHistory, route, go, notices, dismissNotice }}>
+    <Ctx.Provider value={{ settings, saveSettings, agents, refreshAgents, personas, setPersonas, roles, setRoles, models, resetModels, history, refreshHistory, route, go, notices, dismissNotice }}>
       {children}
     </Ctx.Provider>
   );

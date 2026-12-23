@@ -1,20 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 import { Token } from '@astryxdesign/core/Token';
-import { TextInput } from '@astryxdesign/core/TextInput';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { Selector } from '@astryxdesign/core/Selector';
 import { Card } from '@astryxdesign/core/Card';
 import { Divider } from '@astryxdesign/core/Divider';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Spinner } from '@astryxdesign/core/Spinner';
-import { ProgressBar } from '@astryxdesign/core/ProgressBar';
-import { ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
+import { Skeleton } from '@astryxdesign/core/Skeleton';
+import { ArrowUpIcon, ArrowUpOnSquareIcon } from '@heroicons/react/24/outline';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { XMarkIcon } from '@heroicons/react/24/outline';
-import { api, chooseFolder, isImageFile, readFileBase64, seatTag, toUploads, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DecisionMark, type DraftSet, type ImageRef, type JiraTicket, type QnaSet, type Seat, type TranscriptEntry } from '../api';
+import { api, chooseFolder, isImageFile, readFileBase64, seatTag, toUploads, downloadDocx, REVIEW_DRAFT_KEY, subscribe, viewFor, type AgentView, type Conclusion, type DebateSummary, type DecisionMark, type DraftSet, type FromReview, type ImageRef, type JiraTicket, type QnaSet, type Seat, type TranscriptEntry } from '../api';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
 import { useApp, usableAgents } from '../state';
@@ -59,6 +58,7 @@ interface Base {
   drafts?: DraftSet | null;
   qna?: QnaSet | null;
   conclusions?: Conclusion[];
+  fromReview?: FromReview | null;
 }
 
 const EXTRA_ROUNDS = [1, 2, 3];
@@ -210,6 +210,105 @@ function SeatSwap({ id, error, seat }: { id: string; error: TurnError; seat?: Se
   );
 }
 
+const lastOf = <T,>(list: T[], fn: (x: T) => boolean) => [...list].reverse().find(fn);
+
+// 진행 중 가운데 무대: 가장 최근 발언을 크게 보여 주고, 지금 쓰는 AI를 위에 알린다
+function Stage({ base, turn, speakers, moderating, summarizing }: { base: Base; turn?: TranscriptEntry; speakers: string[]; moderating: number | null; summarizing: boolean }) {
+  const writers = base.participants.filter((p) => speakers.includes(p.key!));
+  const writer = writers[0];
+  const seat = turn ? base.participants.find((p) => p.key === turn.speaker) : writer;
+  const now = summarizing
+    ? '사회자가 토론을 정리하고 있습니다'
+    : moderating
+      ? `사회자가 라운드 ${moderating - 1}을 정리하고 다음 질문을 정하고 있습니다`
+      : writer
+        ? `${writers.map((w) => w.label).join(', ')}가 말하는 중`
+        : null;
+  return (
+    <section className="stage" aria-label="방금 나온 발언">
+      {now && (
+        <div className="stage-now" role="status">
+          <span className="side-live" aria-hidden="true" />
+          {!summarizing && !moderating && writers.map((w) => <AgentIcon key={w.key} id={w.agentId} name={w.label} size={20} />)}
+          {now}
+        </div>
+      )}
+      {seat && (
+        <header className="stage-head">
+          <AgentIcon id={seat.agentId} name={seat.label} size={52} />
+          <span>
+            <strong>{seat.label}</strong>
+            <span>{seatTag(seat)}</span>
+          </span>
+          {turn && <span className="split-note">라운드 {turn.round}{turn.reply ? ' · 질문에 답변' : ''}</span>}
+        </header>
+      )}
+      {turn ? (
+        <>
+          {turn.summary && <h2>{turn.summary}</h2>}
+          <p className="stage-text">{turn.text}</p>
+        </>
+      ) : (
+        <VStack gap={3}>
+          <Skeleton width="80%" height={24} index={0} />
+          <Skeleton width="60%" height={12} index={1} />
+          <Skeleton width="70%" height={12} index={2} />
+        </VStack>
+      )}
+    </section>
+  );
+}
+
+// 오른쪽 '지금까지 정리': 결론이 나왔으면 합의·쟁점, 사회자 진행이면 사회자의 마지막 정리, 아니면 참가자마다 마지막 주장 한 줄
+function SoFar({ base, transcript, summary }: { base: Base; transcript: TranscriptEntry[]; summary: DebateSummary | null }) {
+  if (summary && !summary.error) {
+    const agreed = summary.agreements ?? [];
+    const open = summary.disagreements ?? [];
+    if (!agreed.length && !open.length) return null;
+    return (
+      <div className="so-far">
+        <h2>결론 한눈에</h2>
+        {agreed.length > 0 && (
+          <div>
+            <h3 className="ok">합의한 점</h3>
+            <p>{agreed[0]}</p>
+            {agreed.length > 1 && <small>외 {agreed.length - 1}개</small>}
+          </div>
+        )}
+        {open.length > 0 && (
+          <div>
+            <h3>의견이 갈린 점</h3>
+            <p>{open[0].issue}</p>
+            {open.length > 1 && <small>외 {open.length - 1}개</small>}
+          </div>
+        )}
+      </div>
+    );
+  }
+  const note = lastOf(transcript, (t) => t.speaker === 'moderator');
+  const claims = base.participants
+    .map((p) => ({ p, claim: lastOf(transcript, (t) => t.speaker === p.key && Boolean(t.summary))?.summary }))
+    .filter((x) => x.claim);
+  if (!note && !claims.length) return null;
+  return (
+    <div className="so-far">
+      <h2>지금까지 정리</h2>
+      {note && (
+        <div>
+          <h3 className="ok">사회자 정리</h3>
+          <p>{note.text}</p>
+        </div>
+      )}
+      {claims.map(({ p, claim }) => (
+        <div key={p.key}>
+          <h3>{p.label}의 주장</h3>
+          <p>{claim}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // 토론 결과를 문서(마크다운)로 옮긴다
 function toMarkdown(base: Base, transcript: TranscriptEntry[], summary: DebateSummary | null) {
   const name = (k: string) => base.participants.find((p) => p.key === k);
@@ -260,7 +359,8 @@ export function DebateRoom({ id }: { id: string }) {
   const [writers, setWriters] = useState<Seat[]>([]);
   const [drafts, setDrafts] = useState<DraftSet | null>(null);
   const [conclusions, setConclusions] = useState<Conclusion[]>([]);
-  const [speaking, setSpeaking] = useState<string | null>(null);
+  const [speakers, setSpeakers] = useState<string[]>([]); // 지금 말하는 참가자 (동시에 말하는 토론은 여럿)
+  const doneSpeaking = (key: string) => setSpeakers((list) => list.filter((k) => k !== key));
   const [round, setRound] = useState(0);
   const [phase, setPhase] = useState<'running' | 'summarizing' | 'interrupted' | 'done' | 'missing'>('running');
   const [summary, setSummary] = useState<DebateSummary | null>(null);
@@ -367,7 +467,7 @@ export function DebateRoom({ id }: { id: string }) {
           setRound(e.round);
           break;
         case 'turn-start':
-          setSpeaking(e.participant);
+          setSpeakers((list) => [...list.filter((k) => k !== e.participant), e.participant]);
           setModerating(null);
           break;
         case 'moderating':
@@ -398,7 +498,7 @@ export function DebateRoom({ id }: { id: string }) {
         case 'turn':
           seen.turns = [...seen.turns, { round: e.round, speaker: e.participant, text: e.text, summary: e.summary, reply: e.reply }];
           setTranscript(seen.turns);
-          setSpeaking(null);
+          doneSpeaking(e.participant);
           break;
         case 'user':
           seen.turns = [...seen.turns, { round: e.round, speaker: 'user', text: e.text, to: e.to ?? undefined, continuation: e.continuation }];
@@ -427,12 +527,12 @@ export function DebateRoom({ id }: { id: string }) {
           break;
         case 'turn-error':
           setErrors((x) => [...x, e]);
-          setSpeaking(null);
+          doneSpeaking(e.participant);
           setModerating(null);
           break;
         case 'summary-start':
           setPhase('summarizing');
-          setSpeaking(null);
+          setSpeakers([]);
           break;
         case 'summary':
           setSummary(e.summary);
@@ -443,7 +543,7 @@ export function DebateRoom({ id }: { id: string }) {
           break;
         case 'interrupted':
           setPhase('interrupted');
-          setSpeaking(null);
+          setSpeakers([]);
           break;
         case 'resumed':
           // 멈추기 전에 실패한 발언은 이어서 진행할 때 다시 시도한다
@@ -456,6 +556,7 @@ export function DebateRoom({ id }: { id: string }) {
         case 'error':
           setFatal(e.message);
           setPhase('interrupted');
+          setSpeakers([]);
           break;
       }
     }
@@ -479,8 +580,16 @@ export function DebateRoom({ id }: { id: string }) {
 
   async function send() {
     if (!say.trim()) return;
-    await api.interject(id, say, sayTo === 'all' ? null : sayTo);
+    const text = say;
     setSay('');
+    setActionError(null);
+    try {
+      await api.interject(id, text, sayTo === 'all' ? null : sayTo);
+    } catch (e) {
+      // 보내지 못했으면 쓴 글을 돌려 놓는다
+      setSay((v) => v || text);
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   useEffect(() => {
@@ -545,23 +654,45 @@ export function DebateRoom({ id }: { id: string }) {
       setActionError(e instanceof Error ? e.message : String(e));
     }
   }
-  const progress = done ? 100 : phase === 'summarizing' ? 95 : Math.round(((transcript.filter((t) => t.speaker !== 'user').length) / Math.max(1, base.participants.length * base.rounds)) * 90);
+  const live = !done && !summary;
+  // 가장 최근의 참가자 발언은 무대에 크게, 나머지는 아래 '지난 발언'에
+  const featured = live ? lastOf(transcript, (t) => t.speaker !== 'user' && t.speaker !== 'moderator') : undefined;
+  const active = base.participants.filter((p) => !p.left);
+  const now = Math.max(1, round);
+  const spoke = (key?: string) => transcript.some((t) => t.speaker === key && t.round === now && !t.reply);
+  const failed = (key?: string) => errors.some((e) => e.participant === key && e.round === now);
+  const nextKey = base.order === 'sequential' || !base.order ? active.find((p) => !speakers.includes(p.key!) && !spoke(p.key) && !failed(p.key))?.key : undefined;
+  function seatState(p: Seat): { label: string; live?: boolean } {
+    if (p.left) return { label: '빠짐' };
+    if (phase !== 'running') return { label: '' };
+    if (speakers.includes(p.key!)) return { label: '말하는 중', live: true };
+    if (failed(p.key)) return { label: '발언 실패' };
+    if (spoke(p.key)) return { label: '발언 끝' };
+    return { label: nextKey === p.key ? '다음 차례' : '' };
+  }
 
   return (
     <Shell
       title="함께 생각하기"
-      crumb={done ? '결론' : interrupted ? '중단됨' : '진행 중'}
-      wide
+      crumb={recordTitle ?? base.topic}
+      flush
       actions={
         <>
           {!done && !interrupted && (
-            <Token label={phase === 'summarizing' ? '사회자 정리 중' : moderating ? '사회자가 다음 라운드 준비 중' : `라운드 ${round || 1} / ${base.rounds}`} color="blue" size="sm" />
+            <span className="rounds">
+              <span className="rounds-bar" aria-hidden="true">
+                {Array.from({ length: base.rounds }, (_, i) => (
+                  <i key={i} style={{ '--fill': phase === 'summarizing' || i + 1 < now ? '100%' : i + 1 === now ? `${(active.filter((p) => spoke(p.key)).length / Math.max(1, active.length)) * 100}%` : '0%' } as CSSProperties} />
+                ))}
+              </span>
+              {phase === 'summarizing' ? '결론 정리 중' : `${now} / ${base.rounds}라운드`}
+            </span>
           )}
           {interrupted && <Token label="중단됨" color="gray" size="sm" />}
           {!done && phase === 'running' && (
             <Button
               label="지금 끝내고 정리"
-              variant="secondary"
+              variant="primary"
               size="sm"
               isLoading={stopping}
               clickAction={async () => {
@@ -624,11 +755,16 @@ export function DebateRoom({ id }: { id: string }) {
         </>
       }
     >
-      <HStack gap={8} align="start" wrap="wrap">
-        <VStack gap={5} style={{ flex: '999 1 520px', minWidth: 0 }}>
-          <Text as="h1" type="display-3" weight="bold">
-            {base.topic}
-          </Text>
+      <div className="split">
+        <section className="split-main debate-main" aria-label="토론">
+         <div className="split-scroll">
+          {live ? (
+            <h1 className="debate-topic">{base.topic}</h1>
+          ) : (
+            <Text as="h1" type="display-3" weight="bold">
+              {base.topic}
+            </Text>
+          )}
           {actionError && <Banner status="error" title="요청을 처리하지 못했습니다" description={actionError} />}
           {interrupted && (
             <Banner
@@ -644,6 +780,30 @@ export function DebateRoom({ id }: { id: string }) {
             />
           )}
 
+          {done && base.fromReview && summary && !summary.error && (
+            <Banner
+              status="info"
+              title={`'${base.fromReview.title}' 리뷰에서 온 토론입니다`}
+              description="결론을 가져가면 문서를 고칠 때 이 결론을 함께 전합니다."
+              endContent={
+                <Button
+                  label="리뷰로 결론 가져가기"
+                  variant="primary"
+                  size="sm"
+                  clickAction={async () => {
+                    setActionError(null);
+                    try {
+                      const from = base.fromReview!;
+                      await api.decideConflict(from.reviewId, from.conflictId, [summary.recommendation, summary.rationale].filter(Boolean).join('\n'), id);
+                      go(`review/${from.reviewId}`);
+                    } catch (e) {
+                      setActionError(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                />
+              }
+            />
+          )}
           <ImageStrip sessionId={id} images={base.images ?? []} />
           {summary && (
             <>
@@ -757,95 +917,97 @@ export function DebateRoom({ id }: { id: string }) {
             </>
           )}
 
-          <Transcript
-            participants={base.participants}
-            transcript={transcript}
-            speaking={speaking}
-            errors={errors}
-            moderating={moderating}
-            errorAction={(e) =>
-              done ? undefined : (
-                <SeatSwap id={id} error={e} seat={e.participant === 'moderator' ? base.moderator : base.participants.find((p) => p.key === e.participant)} />
-              )
-            }
-          />
-          {phase === 'summarizing' && !summary && (
-            <Card variant="muted" padding={4}>
-              <HStack gap={2} align="center">
-                <Spinner size="sm" />
-                <Text color="secondary">사회자가 토론을 정리하고 있습니다…</Text>
-              </HStack>
-            </Card>
+          {live && (phase !== 'interrupted' || featured) && <Stage base={base} turn={featured} speakers={speakers} moderating={moderating} summarizing={phase === 'summarizing'} />}
+          {(!live || transcript.length > (featured ? 1 : 0) || errors.length > 0) && (
+            <>
+              {live && <h2 className="debate-earlier">지난 발언</h2>}
+              <Transcript
+                participants={base.participants}
+                transcript={featured ? transcript.filter((t) => t !== featured) : transcript}
+                speaking={live ? null : (speakers[0] ?? null)}
+                errors={errors}
+                moderating={live ? null : moderating}
+                earlier={live}
+                errorAction={(e) =>
+                  done ? undefined : (
+                    <SeatSwap id={id} error={e} seat={e.participant === 'moderator' ? base.moderator : base.participants.find((p) => p.key === e.participant)} />
+                  )
+                }
+              />
+            </>
           )}
+         </div>
 
           {!done && (
-            <>
-              <Divider />
-              <HStack gap={2} align="end">
-                <div style={{ flex: '0 0 200px' }}>
+            <div className="ws-composer">
+              <label htmlFor="debate-say" className="sr-only">
+                토론에 끼어들기
+              </label>
+              <textarea
+                id="debate-say"
+                className="ws-input"
+                rows={2}
+                value={say}
+                onChange={(e) => setSay(e.target.value)}
+                onKeyDown={(e) => {
+                  // 한글 조합 중의 Enter는 글자를 확정하는 것이라 보내지 않는다
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  send();
+                }}
+                disabled={phase !== 'running' && !interrupted}
+                placeholder={sayTo === 'all' ? '토론에 끼어들기 · 방향을 잡아주거나 정보를 보태면 다음 발언자부터 반영합니다' : '이 AI에게 물어볼 것을 쓰세요 · 지금 발언이 끝나면 바로 답합니다'}
+              />
+              <div className="ws-composer-row">
+                <div className="debate-to">
                   <Selector
                     label="받는 사람"
+                    isLabelHidden
+                    size="sm"
                     value={sayTo}
                     onChange={setSayTo}
                     width="100%"
                     options={[
                       { value: 'all', label: '모두에게' },
-                      ...base.participants.filter((p) => !p.left).map((p) => ({ value: p.key!, label: `${p.label} · ${seatTag(p)}`, description: '이 AI가 바로 답합니다' })),
+                      ...active.map((p) => ({ value: p.key!, label: `${p.label} · ${seatTag(p)}`, description: '이 AI가 바로 답합니다' })),
                     ]}
                   />
                 </div>
-                <TextInput
-                  label="토론에 끼어들기"
-                  value={say}
-                  onChange={setSay}
-                  onEnter={send}
-                  placeholder={sayTo === 'all' ? '방향을 잡아주거나 정보를 보태세요 · 다음 발언자부터 반영됩니다' : '이 AI에게 물어볼 것을 쓰세요 · 지금 발언이 끝나면 바로 답합니다'}
-                  width="100%"
-                  isDisabled={phase !== 'running' && !interrupted}
-                />
-                <Button label="보내기" variant="primary" clickAction={send} isDisabled={!say.trim() || (phase !== 'running' && !interrupted)} />
-              </HStack>
-            </>
+                <span className="ws-grow" />
+                <button type="button" className="ws-send" aria-label="보내기" onClick={send} disabled={!say.trim() || (phase !== 'running' && !interrupted)}>
+                  <ArrowUpIcon width={16} height={16} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
           )}
-        </VStack>
+        </section>
 
-        <VStack gap={3} style={{ flex: '1 1 260px', minWidth: 0 }}>
-          <Card padding={4}>
-            <VStack gap={3}>
-              <Text as="h2" weight="bold">
-                참가자
-              </Text>
-              {base.participants.map((p) => (
-                <HStack key={p.key} gap={2} align="center">
-                  <AgentIcon id={p.agentId} name={p.label} size={24} />
-                  <VStack gap={0} width="100%">
-                    <Text type="supporting" weight="semibold">
-                      {p.label}
-                    </Text>
-                    <Text type="supporting" color="secondary">
-                      {seatTag(p)}
-                      {p.left ? ' · 빠짐' : ''}
-                    </Text>
-                  </VStack>
-                  {speaking === p.key && <Spinner size="sm" label="작성 중" />}
-                </HStack>
-              ))}
-            </VStack>
-          </Card>
-          <Card padding={4}>
-            <VStack gap={2}>
-              <Text as="h2" weight="bold">
-                진행
-              </Text>
-              <ProgressBar label="토론 진행률" value={progress} />
-              <Text type="supporting" color="secondary">
-                {base.participants.length}명 × {base.order === 'moderated' ? `최대 ${base.rounds}` : base.rounds}라운드 · {base.order === 'moderated' ? '사회자 진행' : base.order === 'parallel' ? '동시에' : '차례대로'} · 사회자{' '}
-                {base.moderator?.label ?? base.participants[0]?.label ?? '-'}
-              </Text>
-            </VStack>
-          </Card>
-        </VStack>
-      </HStack>
+        <aside className="split-side" aria-label="참가자와 정리">
+          <header className="split-head">
+            <h2>참가자</h2>
+          </header>
+          <ul className="seat-list">
+            {base.participants.map((p) => {
+              const st = seatState(p);
+              return (
+                <li key={p.key}>
+                  <AgentIcon id={p.agentId} name={p.label} size={36} />
+                  <span>
+                    <strong>{p.label}</strong>
+                    <span>{seatTag(p)}</span>
+                  </span>
+                  {st.label && <span className={st.live ? 'seat-state live' : 'seat-state'}>{st.label}</span>}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="split-note">
+            {base.order === 'moderated' ? `최대 ${base.rounds}` : base.rounds}라운드 · {base.order === 'moderated' ? '사회자 진행' : base.order === 'parallel' ? '동시에' : '차례대로'} · 사회자{' '}
+            {base.moderator?.label ?? base.participants[0]?.label ?? '-'}
+          </p>
+          <SoFar base={base} transcript={transcript} summary={summary} />
+        </aside>
+      </div>
       {shareSource && <ShareDialog isOpen={sharing} onOpenChange={setSharing} source={shareSource} />}
     </Shell>
   );

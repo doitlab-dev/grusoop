@@ -198,8 +198,9 @@ export async function savePresets(list) {
 
 // 앱 설정: 처음 실행 안내를 마쳤는지, 기본으로 쓸 메인 AI, CLI 채팅 작업 폴더를 만들 위치(null이면 기본 위치),
 // 에이전트 열기 방식(agentView: 'chat' | 'terminal', agentViews: AI별로 다르게 정한 것),
-// 앱 안 터미널을 오래 안 쓰면 끝낼 시간(terminalIdleMinutes, 0이면 끄지 않음)
-const DEFAULT_SETTINGS = { onboarded: false, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30 };
+// 앱 안 터미널을 오래 안 쓰면 끝낼 시간(terminalIdleMinutes, 0이면 끄지 않음),
+// AI CLI 업데이트(cliUpdates: 'off' | 'notify' | 'auto')
+const DEFAULT_SETTINGS = { onboarded: false, mainAgent: null, workspaceRoot: null, agentView: 'chat', agentViews: {}, terminalIdleMinutes: 30, cliUpdates: 'notify' };
 
 export async function getSettings() {
   try {

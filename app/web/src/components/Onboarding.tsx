@@ -89,7 +89,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                     <Banner
                       status="info"
                       title="아직 쓸 수 있는 AI가 없습니다"
-                      description="설치한 뒤 로그인이 필요하면 해당 AI에서 로그인하고, 아래 '다시 찾기'를 누르세요."
+                      description="설치한 뒤 '로그인 필요'가 보이면 '로그인'을 누르세요. 브라우저에서 로그인하면 바로 쓸 수 있습니다."
                     />
                   )}
                 </VStack>

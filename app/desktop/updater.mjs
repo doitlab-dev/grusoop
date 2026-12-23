@@ -1,20 +1,23 @@
-// 앱 업데이트 (Mac): download.doitlab.dev의 latest-mac.yml로 새 버전을 확인하고, 사용자가 누르면 받아서 다시 시작한다.
+// 앱 업데이트 (Mac, 홈페이지에서 받은 Windows 설치본): download.doitlab.dev의 mac/latest-mac.yml, windows/latest.yml로 새 버전을 확인하고, 사용자가 누르면 받아서 다시 시작한다.
 // 화면(오른쪽 아래 팝업)과는 grusoop:update* IPC로 주고받는다.
-// - Microsoft Store 설치본은 Store가 업데이트하므로 끈다. Windows 시험용 zip과 개발 중 실행도 끈다.
+// - Microsoft Store 설치본은 Store가 업데이트하므로 끈다. 개발 중 실행도 끈다.
 // - 다시 시작하기 전에 서버가 진행 중인 작업과 보던 화면을 적어 두고, 새 버전이 켜지면 저절로 이어 간다.
 // GRUSOOP_UPDATE_URL: 시험용으로 다른 주소(예: 이 PC의 임시 서버)에서 업데이트를 받을 때
 import { app, ipcMain } from 'electron';
 import electronUpdater from 'electron-updater';
 
 const { autoUpdater } = electronUpdater;
-const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+const CHECK_EVERY_MS = 60 * 60 * 1000;
+// 다른 앱을 쓰다 돌아왔을 때 마지막 확인이 이보다 오래됐으면 다시 확인한다
+const FOCUS_CHECK_MS = 10 * 60 * 1000;
 const IDLE_POLL_MS = 5000;
 
 export function setupUpdater({ getWindow, server }) {
-  const enabled = app.isPackaged && process.platform === 'darwin' && !process.windowsStore;
+  const enabled = app.isPackaged && ['darwin', 'win32'].includes(process.platform) && !process.windowsStore;
   // phase: off | idle | checking | none | available | downloading | ready | error
   let state = { phase: enabled ? 'idle' : 'off', current: app.getVersion(), version: null, notes: '', percent: 0, error: null, waiting: false, work: [] };
   let idleTimer = null;
+  let checkedAt = 0;
 
   const send = (patch) => {
     state = { ...state, ...patch };
@@ -24,7 +27,7 @@ export function setupUpdater({ getWindow, server }) {
   const work = () => server()?.activeWork?.() ?? [];
 
   ipcMain.handle('grusoop:update-state', () => ({ ...state, work: work() }));
-  // 업데이트가 꺼진 곳(Store·Windows·개발 중)에서는 autoUpdater를 건드리지 않고 상태만 돌려준다
+  // 업데이트가 꺼진 곳(Store·개발 중)에서는 autoUpdater를 건드리지 않고 상태만 돌려준다
   ipcMain.handle('grusoop:update-check', () => (enabled ? check(true) : state));
   ipcMain.handle('grusoop:update-download', () => (enabled ? download() : state));
   ipcMain.handle('grusoop:update-install', (_e, when) => (!enabled ? state : when === 'idle' ? installWhenIdle() : installNow()));
@@ -51,7 +54,9 @@ export function setupUpdater({ getWindow, server }) {
   autoUpdater.on('error', (err) => state.phase === 'downloading' && send({ phase: 'error', error: shortError(err) }));
 
   async function check(manual = false) {
-    if (state.phase === 'downloading' || state.phase === 'ready') return state;
+    // 이미 새 버전을 알리는 중이면 저절로 다시 확인하지 않는다 (팝업이 사라졌다 다시 뜨지 않게)
+    if (['downloading', 'ready', ...(manual ? [] : ['available'])].includes(state.phase)) return state;
+    checkedAt = Date.now();
     try {
       await autoUpdater.checkForUpdates();
     } catch (err) {
@@ -99,8 +104,9 @@ export function setupUpdater({ getWindow, server }) {
     return state;
   }
 
-  // 켜고 조금 뒤에 한 번, 그 뒤로 몇 시간마다 확인한다
-  setTimeout(() => check(), 8000);
+  // 켜자마자 한 번, 그 뒤로 한 시간마다, 그리고 창으로 돌아왔을 때 확인한다
+  check();
+  app.on('browser-window-focus', () => Date.now() - checkedAt > FOCUS_CHECK_MS && check());
   setInterval(() => check(), CHECK_EVERY_MS);
   // 메뉴의 '업데이트 확인'이 쓴다
   return { enabled, check };
@@ -115,6 +121,6 @@ function releaseNotes(notes) {
 function shortError(err) {
   const msg = String(err?.message ?? err);
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|net::ERR/i.test(msg)) return '인터넷에 연결되지 않아 업데이트를 확인하지 못했습니다.';
-  if (/code signature|signature/i.test(msg)) return '받은 파일의 서명을 확인하지 못했습니다. 홈페이지에서 새 버전을 받아 설치하세요.';
+  if (/signature|not signed by/i.test(msg)) return '받은 파일의 서명을 확인하지 못했습니다. 홈페이지에서 새 버전을 받아 설치하세요.';
   return msg.split('\n')[0].slice(0, 200);
 }

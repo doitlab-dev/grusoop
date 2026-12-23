@@ -1,10 +1,12 @@
 // 배포 전 점검: 하나라도 걸리면 멈춘다 (0.4.1에서 menu.mjs가 빠져 앱이 켜지지 않은 사고 뒤에 만듦)
 //   node scripts/check-release.mjs pre            빌드 전: 새 기능 안내 버전, Store 새 기능 문구 버전
 //   node scripts/check-release.mjs post           빌드 뒤: 앱 패키지에 모듈이 다 있는지, 실제로 켜지는지 (release/mac)
+//   node scripts/check-release.mjs win            Windows 설치 파일의 서명·타임스탬프, 모듈, latest.yml (release/windows)
 //   node scripts/check-release.mjs appx <파일…>   Store 패키지(.appx)에 모듈이 다 있는지
 //   node scripts/check-release.mjs launch <Grusoop.app>   그 앱이 켜지는지만
 // 새 기능 안내 없이 내는 버전이면 GRUSOOP_NO_WHATS_NEW=1을 붙여 일부러 건너뛴다.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -109,6 +111,47 @@ async function post() {
   if (native) await launch(native);
 }
 
+// Windows 서명에서 게시자와 타임스탬프를 읽는다 (jsign은 서명을 <파일>.sig로 꺼낸다)
+function winSignature(file) {
+  const sig = `${file}.sig`;
+  rmSync(sig, { force: true });
+  spawnSync('jsign', ['extract', '--format', 'DER', file], { stdio: 'ignore' });
+  if (!existsSync(sig)) return null;
+  const certs = spawnSync('openssl', ['pkcs7', '-inform', 'DER', '-in', sig, '-print_certs', '-noout'], { encoding: 'utf8' }).stdout;
+  const asn = spawnSync('openssl', ['asn1parse', '-inform', 'DER', '-in', sig], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout;
+  rmSync(sig, { force: true });
+  return { publisher: /subject=.*O\s?=\s?Doitlab.*CN\s?=\s?Doitlab/.test(certs), timestamp: asn.includes('1.3.6.1.4.1.311.3.3.1') };
+}
+
+// Mac에서는 Windows 앱을 띄울 수 없으므로 실제로 켜지는지는 사람이 Windows에서 본다
+function win() {
+  const out = path.join(here, 'release', 'windows');
+  const installers = ['x64', 'arm64'].map((a) => `Grusoop-${version}-windows-${a}.exe`);
+  for (const rel of [...installers, path.join('win-unpacked', 'Grusoop.exe'), path.join('win-arm64-unpacked', 'Grusoop.exe')]) {
+    const file = path.join(out, rel);
+    const s = existsSync(file) ? winSignature(file) : null;
+    if (!existsSync(file)) bad(`${rel}: 파일이 없습니다. npm run dist:win 먼저`);
+    else if (!s) bad(`${rel}: 서명이 없습니다`);
+    else if (!s.publisher) bad(`${rel}: 게시자가 Doitlab이 아닙니다`);
+    else if (!s.timestamp) bad(`${rel}: 타임스탬프가 없습니다. 며칠 뒤 서명이 무효가 됩니다`);
+    else ok(`${rel}: 게시자 Doitlab, 타임스탬프 있음`);
+  }
+  for (const dir of ['win-unpacked', 'win-arm64-unpacked']) {
+    const asar = path.join(out, dir, 'resources', 'app.asar');
+    if (existsSync(asar)) checkAsar(asar, dir);
+    else bad(`${dir}: app.asar가 없습니다`);
+  }
+  // 앱은 latest.yml의 sha512와 받은 파일이 다르면 업데이트를 거부한다
+  const feed = path.join(out, 'latest.yml');
+  const yml = existsSync(feed) ? readFileSync(feed, 'utf8') : '';
+  if (!yml.split('\n').includes(`version: ${version}`)) bad(`latest.yml이 없거나 ${version} 버전이 아닙니다`);
+  for (const name of installers.filter((n) => existsSync(path.join(out, n)))) {
+    const sha = createHash('sha512').update(readFileSync(path.join(out, name))).digest('base64');
+    if (yml.includes(`url: ${name}\n    sha512: ${sha}\n`)) ok(`latest.yml: ${name} 일치`);
+    else bad(`latest.yml의 ${name} 값이 실제 파일과 다릅니다`);
+  }
+}
+
 function appx(files) {
   // Actions에서 받은 파일은 release/store/<버전>/에, 직접 만든 파일은 release/store/에 있다
   if (!files.length) {
@@ -138,10 +181,11 @@ const [mode, ...rest] = process.argv.slice(2);
 console.log(`\n배포 점검 (${version}, ${mode})`);
 if (mode === 'pre') pre();
 else if (mode === 'post') await post();
+else if (mode === 'win') win();
 else if (mode === 'appx') appx(rest);
 else if (mode === 'launch') await launch(rest[0], path.basename(rest[0]));
 else {
-  console.error('사용법: node scripts/check-release.mjs pre | post | appx [파일…] | launch <앱>');
+  console.error('사용법: node scripts/check-release.mjs pre | post | win | appx [파일…] | launch <앱>');
   process.exit(2);
 }
 if (problems.length) {

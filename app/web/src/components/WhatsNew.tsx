@@ -7,31 +7,45 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.4.6';
+export const WHATS_NEW_VERSION = '0.5.0';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
 const SLIDES: Slide[] = [
   {
-    title: '자료함과 기본 맥락',
-    body: '서비스 소개·타깃·정책서를 자료함에 저장해 두면 토론·리뷰·발굴을 시작할 때 한 번에 붙일 수 있습니다. \'항상 붙이기\'를 켜면 처음부터 골라져 있습니다.',
-    go: { label: '토론 시작 화면에서 보기', path: 'debate' },
-    scene: SceneLibrary,
+    title: '적고 바로 시작하는 새 화면',
+    body: '홈에서 하고 싶은 말을 적고 방식을 고르면 바로 시작합니다. 리뷰 의견은 문서 옆 여백에 달리고, 의견이 가리키는 문장이 색으로 표시됩니다.',
+    go: { label: '홈에서 보기', path: '' },
+    scene: SceneHome,
   },
   {
-    title: '토론 결과를 바로 밖으로',
-    body: '결론을 Slack·메일용 요약으로 복사하고, 결정·근거·반대 의견을 한 장짜리 원페이저(PDF·Word)로 내보냅니다. 다음 할 일은 체크하며 관리하고, 남은 일만 골라 Jira 티켓으로 만듭니다.',
-    scene: SceneOutput,
+    title: '아이디어를 여러 개 골라 담기',
+    body: '함께 발굴하기에서 나온 아이디어를 여러 개 골라 토론으로 넘기거나 문서로 내보낼 수 있습니다. 고르지 않고 내보내면 전부 담깁니다.',
+    go: { label: '함께 발굴하기', path: 'ideation' },
+    scene: SceneIdeas,
   },
   {
-    title: '예상 질문 Q&A',
-    body: '보고하기 전에 대표·개발 리드·법무·재무·고객 지원 관점의 날카로운 질문과 답변 초안을 받아 보세요. 토론에서 정하지 않은 질문은 따로 표시됩니다. 토론 결과 활용 > 예상 질문.',
-    scene: SceneQna,
+    title: '고친 파일 확인',
+    body: 'Word 등에서 직접 고친 파일을 리뷰에 올리면, 의견을 낸 AI가 하나씩 해결됐는지 다시 봅니다. 원본과 달라진 곳도 표시됩니다.',
+    go: { label: '함께 검토하기', path: 'review' },
+    scene: SceneRecheck,
   },
   {
-    title: '미반영 사유와 공유 링크 암호',
-    body: '리뷰에서 고르지 않은 의견에 반영하지 않은 이유를 적어 두면 의견 내보내기와 공유 링크에 같이 나갑니다. 공유 링크에는 열람 암호를 걸 수 있습니다.',
-    scene: SceneSkip,
+    title: '지난 결정과 엇갈린 의견',
+    body: '의사결정 로그에서 정한 것을 골라 새 토론·리뷰와 대조합니다. 리뷰 의견끼리 부딪치면 나란히 놓고 한쪽, 둘 다, 짧은 토론 중에서 정합니다.',
+    go: { label: '의사결정 로그 보기', path: 'decisions' },
+    scene: SceneConflict,
+  },
+  {
+    title: '모의실험으로 모호한 문장 찾기',
+    body: '있을 법한 상황을 AI마다 따로 문서만 보고 판정하게 합니다. 답이 갈리거나 문서에 답이 없는 곳을 고칠 의견으로 넘기세요. 리뷰 화면 위쪽의 모의실험.',
+    scene: SceneSimulation,
+  },
+  {
+    title: '새 모델과 CLI를 바로바로',
+    body: 'Claude 새 모델이 나오면 목록에 바로 보이고, \'항상 최신\'을 고르면 저절로 따라갑니다. AI CLI의 로그인과 업데이트도 이제 앱 안에서 합니다.',
+    go: { label: 'AI 에이전트 설정', path: 'settings/agents' },
+    scene: SceneCli,
   },
 ];
 
@@ -102,56 +116,76 @@ function SceneRows({ chips, rows }: { chips?: string[]; rows: Row[] }) {
   );
 }
 
-function SceneLibrary() {
+function SceneHome() {
   return (
     <SceneRows
-      chips={['✓ 서비스 소개', '+ 환불 정책서', '+ 타깃 고객']}
+      chips={['함께 검토하기', '함께 생각하기', '함께 발굴하기', '작업실']}
       rows={[
-        { text: '서비스 소개', sub: '토론·리뷰·발굴을 시작할 때 자동으로 붙습니다', badge: '항상', tone: 'ok' },
-        { text: '환불 정책서', sub: '리뷰어가 문서를 이 정책과 대조합니다', badge: '한 번 클릭', tone: 'plain' },
+        { text: '환불은 7일 안에 신청할 수 있다', sub: '3.2 환불 · 문서에서 표시된 문장', badge: '의견 2개', tone: 'warn' },
+        { text: '7일을 세기 시작하는 날을 적어 주세요', sub: '문서 옆 여백에 달린 의견', badge: '반영', tone: 'ok' },
       ]}
     />
   );
 }
 
-function SceneOutput() {
+function SceneIdeas() {
   return (
     <SceneRows
       rows={[
-        { text: '요약 복사', sub: '추천안·근거·남은 할 일 5줄', badge: 'Slack', tone: 'plain' },
-        { text: '원페이저', sub: '결정·근거·반대 의견·남은 질문', badge: 'PDF', tone: 'plain' },
-        { text: '☑ 가격 실험 설계', sub: '남은 할 일만 Jira로', badge: 'PLAN-12', tone: 'ok' },
+        { text: '☑ 단골 스탬프', sub: '열 번째 방문에 음료 한 잔', badge: '고름', tone: 'ok' },
+        { text: '☐ 비 오는 날 할인', sub: '날씨에 맞춘 쿠폰', badge: '남겨 둠', tone: 'plain' },
+        { text: '☑ 원두 구독', sub: '매달 새 원두를 집으로', badge: '고름', tone: 'ok' },
       ]}
     />
   );
 }
 
-function SceneQna() {
+function SceneRecheck() {
   return (
     <SceneRows
+      chips={['고친 파일 확인']}
       rows={[
-        { text: '회수 기간은 얼마나 걸리나요?', sub: '대표(CEO)', badge: '답변 초안', tone: 'ok' },
-        { text: '기존 결제 모듈로 되나요?', sub: '개발 리드', badge: '답변 초안', tone: 'ok' },
-        { text: '자동 갱신 고지는요?', sub: '법무·개인정보', badge: '더 정해야 함', tone: 'warn' },
+        { text: '환불 기준일을 적어 주세요', sub: '3.2에 결제일 기준이라고 적혔습니다', badge: '해결', tone: 'ok' },
+        { text: '예외 상황이 빠졌습니다', sub: '해외 결제는 아직 없습니다', badge: '미해결', tone: 'warn' },
       ]}
     />
   );
 }
 
-function SceneSkip() {
+function SceneConflict() {
   return (
     <SceneRows
       rows={[
-        { text: '요금표 예시를 추가하세요', sub: '미반영 사유 · 다음 버전에서 처리', badge: '미반영', tone: 'plain' },
-        { text: '공유 링크', sub: '암호를 아는 사람만 볼 수 있습니다', badge: '🔒 암호', tone: 'ok' },
+        { text: '자동 갱신은 하지 않는다', sub: '지난 결정 · 새 문서와 대조', badge: '확정', tone: 'ok' },
+        { text: '가입 단계를 줄이자', sub: '얻는 것 · 이탈이 줄어듭니다', badge: '이쪽만 반영', tone: 'plain' },
+        { text: '본인 확인을 더하자', sub: '얻는 것 · 도용을 막습니다', badge: '짧은 토론', tone: 'warn' },
       ]}
     />
   );
 }
 
+function SceneSimulation() {
+  return (
+    <SceneRows
+      rows={[
+        { text: '결제 8일째에 환불을 요청하면?', sub: 'AI 셋 모두 안 된다고 답함', badge: '답이 같음', tone: 'ok' },
+        { text: '7일째 밤 12시 직전이면?', sub: '된다 2 · 안 된다 1', badge: '답이 갈림', tone: 'bad' },
+        { text: '선물 받은 이용권이면?', sub: '근거가 될 문장이 없음', badge: '문서에 답이 없음', tone: 'warn' },
+      ]}
+    />
+  );
+}
 
-
-
-
+function SceneCli() {
+  return (
+    <SceneRows
+      rows={[
+        { text: 'Claude Code', sub: '새 버전이 나왔습니다', badge: '업데이트', tone: 'warn' },
+        { text: 'Codex', sub: 'AI가 쉬는 동안 업데이트했습니다', badge: '최신', tone: 'ok' },
+        { text: 'Opus (항상 최신)', sub: '새 모델이 나오면 저절로 바뀝니다', badge: '모델', tone: 'plain' },
+      ]}
+    />
+  );
+}
 
 /* (지난 버전 장면은 지웠다. 필요하면 git 기록에서 꺼낸다) */

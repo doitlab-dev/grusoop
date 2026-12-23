@@ -10,6 +10,7 @@ export function Shell({
   actions,
   wide = false,
   bare = false,
+  flush = false,
   children,
 }: {
   title: string;
@@ -17,6 +18,7 @@ export function Shell({
   actions?: ReactNode;
   wide?: boolean;
   bare?: boolean; // 위 막대와 흰 패널 없이 화면 전체를 쓴다 (작업실)
+  flush?: boolean; // 위 막대는 두고, 그 아래를 회색 여백 없이 화면이 직접 나눠 쓴다 (토론·리뷰)
   children: ReactNode;
 }) {
   if (bare) {
@@ -45,11 +47,15 @@ export function Shell({
             {actions}
           </HStack>
         </header>
-        <div className="panel-wrap">
-          <div className="panel">
-            <div className={wide ? 'content wide' : 'content'}>{children}</div>
+        {flush ? (
+          <div className="main-flush">{children}</div>
+        ) : (
+          <div className="panel-wrap">
+            <div className="panel">
+              <div className={wide ? 'content wide' : 'content'}>{children}</div>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

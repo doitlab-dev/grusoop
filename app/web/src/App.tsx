@@ -8,6 +8,7 @@ import { DebateRoom } from './pages/DebateRoom';
 import { ReviewSetup } from './pages/ReviewSetup';
 import { ReviewRoom } from './pages/ReviewRoom';
 import { Chat } from './pages/Chat';
+import { CliUpdatesProvider } from './components/CliUpdates';
 import { DropZone, NoticeStack, QuickJump } from './components/Global';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Onboarding } from './components/Onboarding';
@@ -76,10 +77,12 @@ function Page({ route }: { route: string[] }) {
 export default function App() {
   return (
     <AppProvider>
-      <Router />
-      <QuickJump />
-      <NoticeStack />
-      <DropZone />
+      <CliUpdatesProvider>
+        <Router />
+        <QuickJump />
+        <NoticeStack />
+        <DropZone />
+      </CliUpdatesProvider>
     </AppProvider>
   );
 }

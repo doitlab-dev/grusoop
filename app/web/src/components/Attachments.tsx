@@ -1,5 +1,5 @@
 // 토론·리뷰에 붙이는 자료: 화면 시안 이미지, Confluence·Jira·Notion 링크로 가져오는 문서
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
@@ -31,8 +31,24 @@ export function ImageStrip({ sessionId, images }: { sessionId: string; images: I
   );
 }
 
+// 시작 화면의 '참고자료' 묶음: 파일·이미지, 지난 결정, 자료함, 링크를 한 상자에 줄로 모은다.
+// 줄마다 이름은 왼쪽 칸(.material-label), 나머지는 오른쪽 칸에 맞춘다.
+export function MaterialBox({ children }: { children: ReactNode }) {
+  return (
+    <VStack gap={2}>
+      <HStack gap={2} align="center">
+        <Text weight="semibold">참고자료</Text>
+        <Text type="supporting" color="secondary">
+          선택 사항
+        </Text>
+      </HStack>
+      <div className="material">{children}</div>
+    </VStack>
+  );
+}
+
 // Confluence·Jira·Notion 링크를 넣으면 내용을 글로 가져온다
-export function LinkImport({ onImported, label = '문서 링크' }: { onImported: (doc: { name: string; text: string }) => void; label?: string }) {
+export function LinkImport({ onImported, label = '문서 링크', row = false }: { onImported: (doc: { name: string; text: string }) => void; label?: string; row?: boolean }) {
   const { go } = useApp();
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -53,9 +69,22 @@ export function LinkImport({ onImported, label = '문서 링크' }: { onImported
 
   return (
     <VStack gap={2}>
-      <HStack gap={2} align="end">
-        <TextInput label={label} description="Confluence 페이지, Jira 이슈, Notion 페이지" value={url} onChange={setUrl} onEnter={load} placeholder="https://…" width="100%" />
-        <Button label="가져오기" variant="secondary" clickAction={load} isDisabled={!/^https?:\/\//.test(url.trim())} />
+      <HStack gap={row ? 1.5 : 2} align={row ? 'center' : 'end'}>
+        {row && <span className="material-label">{label}</span>}
+        <TextInput
+          label={label}
+          isLabelHidden={row}
+          size={row ? 'sm' : 'md'}
+          description={row ? undefined : 'Confluence 페이지, Jira 이슈, Notion 페이지'}
+          value={url}
+          onChange={setUrl}
+          onEnter={load}
+          placeholder={row ? 'Confluence·Jira·Notion 주소' : 'https://…'}
+          width="100%"
+        />
+        <div style={{ flexShrink: 0 }}>
+          <Button label="가져오기" variant="secondary" size={row ? 'sm' : 'md'} clickAction={load} isDisabled={!/^https?:\/\//.test(url.trim())} />
+        </div>
       </HStack>
       {notice && <Text type="supporting" color="secondary">{notice}</Text>}
       {error && (
@@ -78,6 +107,7 @@ export function AttachBar({
   onImages,
   seats = [],
   label = '첨부',
+  row = false,
 }: {
   docs?: File[];
   onDocs?: (files: File[]) => void;
@@ -85,6 +115,7 @@ export function AttachBar({
   onImages?: (files: File[]) => void;
   seats?: Seat[];
   label?: string;
+  row?: boolean; // '참고자료' 묶음 안의 한 줄
 }) {
   const { agents } = useApp();
   const docRef = useRef<HTMLInputElement>(null);
@@ -95,14 +126,27 @@ export function AttachBar({
   usePastedImages(onImages ? addImages : null);
   const blind = [...new Set(seats.filter((s) => agents?.find((a) => a.id === s.agentId)?.images === false).map((s) => s.label))];
 
+  const empty = !docs?.length && !images?.length;
+
   return (
     <VStack gap={2}>
-      <HStack gap={2} align="center" wrap="wrap">
-        <Text weight="semibold">{label}</Text>
-        <Text type="supporting" color="secondary">
-          선택 사항
-        </Text>
-        <span style={{ flexGrow: 1 }} />
+      <HStack gap={row ? 1.5 : 2} align="center" wrap={row ? 'nowrap' : 'wrap'}>
+        {row ? (
+          <>
+            <span className="material-label">{label}</span>
+            <span className="material-hint">
+              {onDocs ? 'Word·PDF·PPT·Excel·한글·MD, ' : ''}이미지 {MAX_IMAGES}장까지. 끌어다 놓아도 됩니다
+            </span>
+          </>
+        ) : (
+          <>
+            <Text weight="semibold">{label}</Text>
+            <Text type="supporting" color="secondary">
+              선택 사항
+            </Text>
+            <span style={{ flexGrow: 1 }} />
+          </>
+        )}
         {onDocs && (
           <>
             <input ref={docRef} type="file" hidden multiple accept={DOC_ACCEPT} onChange={(e) => (onDocs([...(docs ?? []), ...(e.target.files ?? [])]), (e.target.value = ''))} />
@@ -116,8 +160,8 @@ export function AttachBar({
           </>
         )}
       </HStack>
-      {(docs?.length ?? 0) + (images?.length ?? 0) > 0 ? (
-        <HStack gap={2} wrap="wrap" align="center">
+      {!empty ? (
+        <HStack gap={2} wrap="wrap" align="center" className={row ? 'material-body' : undefined}>
           {(docs ?? []).map((f, i) => (
             <Token key={`${f.name}-${i}`} label={f.name} size="md" onRemove={() => onDocs?.((docs ?? []).filter((_, j) => j !== i))} />
           ))}
@@ -128,7 +172,7 @@ export function AttachBar({
             </div>
           ))}
         </HStack>
-      ) : (
+      ) : row ? null : (
         <Text type="supporting" color="secondary">
           {onDocs ? 'DOCX, PDF, PPTX, XLSX, HWPX, MD 문서와 ' : ''}
           {onImages ? `화면 시안 같은 이미지(${MAX_IMAGES}장까지)` : ''}를 버튼으로 고르거나 창에 끌어다 놓으세요.{onImages ? ` 이미지는 ${isMac ? '⌘V' : 'Ctrl+V'}로 붙여넣어도 됩니다.` : ''}

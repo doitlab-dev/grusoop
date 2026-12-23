@@ -50,6 +50,7 @@ export async function loadDebate(id) {
     conclusions: d.conclusions ?? [],
     drafts: d.drafts ?? null,
     qna: d.qna ?? null,
+    fromReview: d.fromReview ?? null,
     pendingUser: [],
     stopRequested: false,
     status: 'done',
@@ -122,7 +123,7 @@ export function forgetDebate(id) {
 }
 
 // order: sequential(차례대로) · parallel(동시에) · moderated(사회자가 라운드마다 쟁점을 정리하고 다음 발언자와 질문을 정함)
-export async function startDebate({ topic, context = '', participants, rounds = 3, order = 'sequential', moderator, images = [] }) {
+export async function startDebate({ topic, context = '', participants, rounds = 3, order = 'sequential', moderator, images = [], fromReview = null }) {
   if (!topic?.trim()) throw new Error('토론 주제를 입력하세요.');
   if (!participants?.length || participants.length < 2) throw new Error('참가자는 2명 이상이어야 합니다.');
   if (order === 'moderated' && !moderator) throw new Error('사회자 진행 방식은 사회자를 정해야 합니다.');
@@ -138,6 +139,8 @@ export async function startDebate({ topic, context = '', participants, rounds = 
     stopRequested: false,
     status: 'running',
     summary: null,
+    // 리뷰의 엇갈린 의견을 정하려고 연 토론이면, 끝난 뒤 결론을 돌려보낼 곳
+    fromReview: fromReview?.reviewId && fromReview?.conflictId ? { reviewId: String(fromReview.reviewId), conflictId: String(fromReview.conflictId), title: String(fromReview.title ?? '').slice(0, 200) } : null,
   });
   session.images = await saveImages(session.id, images);
   debates.set(session.id, session);
@@ -544,6 +547,7 @@ async function run(session) {
       conclusions: session.conclusions ?? [],
       drafts: session.drafts ?? null,
       qna: session.qna ?? null,
+      fromReview: session.fromReview ?? null,
     },
   });
   session.status = 'done';

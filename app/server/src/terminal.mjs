@@ -88,7 +88,7 @@ export function startTerminal({ chatId, dir, argv, cols = 100, rows = 30, onExit
     for (const send of term.listeners) send({ type: 'exit', code: exitCode, idle: term.idleClosed });
     setTimeout(() => terms.get(id) === term && terms.delete(id), EXITED_KEEP_MS).unref();
     Promise.resolve()
-      .then(() => onExit?.())
+      .then(() => onExit?.(exitCode))
       .catch(() => {});
   });
   terms.set(id, term);
@@ -96,6 +96,9 @@ export function startTerminal({ chatId, dir, argv, cols = 100, rows = 30, onExit
 }
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(n) || lo)));
+
+// 열려 있는 터미널이 하나라도 있는지
+export const anyTerminal = () => [...terms.values()].some((t) => !t.exit);
 
 // 이 채팅에서 돌고 있는 터미널 (끝난 것은 빼고)
 export function chatTerminal(chatId) {

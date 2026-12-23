@@ -51,6 +51,7 @@ const NOTICES = {
   'ideation-pause': () => ({ body: 'AI들이 잠깐 멈췄습니다. 더 이어 갈지 골라 주세요.' }),
   wrapped: (_s, e) => ({ body: `나온 아이디어 ${e.count}개를 정리했습니다.` }),
   'reviews-done': (s) => ({ body: `리뷰 의견 ${s.items.length}개가 모였습니다. 반영할 의견을 고르세요.` }),
+  simulated: (s) => ({ body: `모의실험이 끝났습니다. 살펴볼 상황 ${s.sim.cases.filter((c) => c.agree !== 'same').length}개가 있습니다.` }),
   revised: () => ({ body: '문서 수정본이 나왔습니다.' }),
   candidates: (_s, e) => ({ body: `수정본 ${e.candidates.length}개가 나왔습니다. 비교해서 고르세요.` }),
   'revise-error': (_s, e) => ({ body: `문서를 고치지 못했습니다: ${e.message}`, error: true }),

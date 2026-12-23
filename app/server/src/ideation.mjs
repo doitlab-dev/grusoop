@@ -260,7 +260,7 @@ function turnPrompt(s, seat) {
     first
       ? '- 대화의 첫 마디입니다. 주제에 대한 첫 아이디어를 구체적으로 하나 던지세요.'
       : '- 바로 앞의 말에 반응하세요. 다른 사람 이름을 부르며 덧붙이거나, 반대하거나, 비틀어서 새 방향을 내세요. 자기 이름은 부르지 마세요. 이미 나온 말을 되풀이하지 마세요.',
-    '- 사용자가 방금 말했다면 그 말에 먼저 답하고, 사용자가 고른 방향으로 이어 가세요.',
+    '- 사용자가 방금 말했다면 그 말에 먼저 답하고, 사용자가 고른 방향으로 이어 가세요. 여러 개를 골랐으면 하나로 좁히지 말고 모두 살려서 함께 엮거나 번갈아 발전시키세요.',
     '- 주제의 무게에 맞추세요. 놀이, 이름 짓기, 모임, 일상 같은 가벼운 주제는 가볍고 재밌게, 진지한 주제는 차분하게 말하세요. 주제가 서비스나 사업이 아니면 서비스·사업·수익 이야기로 끌고 가지 마세요.',
     '- 막연한 말 대신 구체적인 예를 하나 드세요. 확인되지 않은 수치나 사실은 지어내지 마세요.',
     '- 파일을 읽거나 명령을 실행하지 말고 바로 답하세요.',
@@ -296,7 +296,11 @@ export async function wrapIdeation(s) {
     const ideas = (Array.isArray(j.ideas) ? j.ideas : [])
       .filter((x) => x?.title)
       .slice(0, 8)
-      .map((x, i) => ({ id: `w${s.messages.length}-${i + 1}`, title: String(x.title), summary: String(x.summary ?? '') }));
+      .map((x, i) => {
+        // 처음 꺼낸 사람: 이 방에 있는 AI 이름일 때만 붙인다 (모르거나 사용자가 낸 것이면 비운다)
+        const by = s.seats.find((a) => a.label === String(x.by ?? '').trim());
+        return { id: `w${s.messages.length}-${i + 1}`, title: String(x.title), summary: String(x.summary ?? ''), ...(by && { by: by.key }) };
+      });
     if (!ideas.length) throw new Error('AI가 정리한 아이디어를 정해진 형식으로 주지 않았습니다. 다시 눌러 주세요.');
     setState(s, { typing: null });
     addMessage(s, { from: 'wrap', seat: seat.key, text: String(j.recap ?? '').trim(), ideas });
@@ -324,9 +328,10 @@ function wrapPrompt(s) {
     '\n- 대화에 실제로 나온 아이디어만 고르세요. 새로 지어내지 마세요. 비슷한 건 하나로 합치세요.',
     '- 사용자가 좋다고 한 것, 사용자가 고른 방향에 맞는 것을 앞에 두세요.',
     '- 3~8개. 이름은 짧게, 설명은 한 문장.',
+    `- by에는 그 아이디어를 처음 꺼낸 사람의 이름을 대화에 적힌 그대로 쓰세요 (${s.seats.map((x) => x.label).join(', ')}, 사용자).`,
     '- 파일을 읽거나 명령을 실행하지 말고 바로 답하세요.',
     '\n아래 JSON 하나만 출력하세요.',
-    '{"recap": "대화가 어디로 흘렀는지 한두 문장", "ideas": [{"title": "아이디어 이름", "summary": "한 문장 설명"}]}',
+    '{"recap": "대화가 어디로 흘렀는지 한두 문장", "ideas": [{"title": "아이디어 이름", "summary": "한 문장 설명", "by": "처음 꺼낸 사람"}]}',
   ].join('\n');
 }
 

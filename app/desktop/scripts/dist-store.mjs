@@ -12,7 +12,7 @@ const fail = (msg) => {
   process.exit(1);
 };
 
-if (process.platform !== 'win32') fail('Store 패키지(MSIX)는 Windows에서만 만들 수 있습니다. 시험용 zip은 npm run dist:win (Mac에서도 됨)');
+if (process.platform !== 'win32') fail('Store 패키지(MSIX)는 Windows에서만 만들 수 있습니다. 홈페이지용 설치 파일은 npm run dist:win (Mac에서)');
 
 const store = JSON.parse(readFileSync(path.join(here, 'build', 'store.json'), 'utf8'));
 const missing = ['identityName', 'publisher', 'publisherDisplayName'].filter((k) => !store[k]);

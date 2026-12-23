@@ -1,7 +1,7 @@
 {
   "name": "grusoop",
   "productName": "Grusoop",
-  "version": "0.4.6",
+  "version": "0.5.0",
   "description": "여러 AI가 함께 토론하고 문서를 리뷰하는 데스크톱 앱",
   "author": "Grusoop",
   "private": true,
@@ -11,7 +11,7 @@
     "start": "electron .",
     "prepare-app": "node scripts/prepare.mjs",
     "dist:mac": "node scripts/dist-mac.mjs",
-    "dist:win": "npm run prepare-app && electron-builder --win zip --x64 --arm64 -c.directories.output=release/windows --publish never",
+    "dist:win": "node scripts/dist-win.mjs",
     "dist:mac:unsigned": "npm run prepare-app && electron-builder --mac --arm64 --x64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false -c.directories.output=release/mac --publish never",
     "publish": "node scripts/publish.mjs",
     "check:release": "node scripts/check-release.mjs",
@@ -28,6 +28,10 @@
       "output": "release",
       "buildResources": "build"
     },
+    "electronLanguages": [
+      "ko",
+      "en-US"
+    ],
     "files": [
       "*.mjs",
       "preload.cjs",
@@ -73,8 +77,11 @@
             "!**/{test,tests,__tests__}/**",
             "!**/_rels/**",
             "!**/*.{md,map}",
-            "!node-pty/{deps,src}/**",
+            "!node-pty/{deps,src,third_party}/**",
+            "!pdf-parse/lib/pdf.js/{v1.9.426,v1.10.88,v2.0.550}/**",
+            "!@types/**",
             "!node-pty/prebuilds/win32-*/**",
+            "!node-pty/prebuilds/darwin-!(${arch})/**",
             "!**/*.pdb"
           ]
         }
@@ -84,7 +91,7 @@
       "title": "Grusoop ${version}"
     },
     "win": {
-      "target": "zip",
+      "target": "nsis",
       "icon": "build/icon.png",
       "artifactName": "Grusoop-${version}-windows-${arch}.${ext}",
       "extraResources": [
@@ -96,10 +103,28 @@
             "!**/{test,tests,__tests__}/**",
             "!**/_rels/**",
             "!**/*.{md,map}",
-            "!node-pty/{deps,src}/**",
+            "!node-pty/{deps,src,third_party}/**",
+            "!pdf-parse/lib/pdf.js/{v1.9.426,v1.10.88,v2.0.550}/**",
+            "!@types/**",
             "!node-pty/prebuilds/darwin-*/**",
+            "!node-pty/prebuilds/win32-!(${arch})/**",
             "!**/*.pdb"
           ]
+        }
+      ],
+      "signtoolOptions": {
+        "sign": "./scripts/win-sign.cjs",
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "publisherName": [
+          "Doitlab"
+        ]
+      },
+      "publish": [
+        {
+          "provider": "generic",
+          "url": "https://download.doitlab.dev/grusoop/windows"
         }
       ]
     },
@@ -117,7 +142,19 @@
         "provider": "generic",
         "url": "https://download.doitlab.dev/grusoop/mac"
       }
-    ]
+    ],
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "buildUniversalInstaller": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "Grusoop",
+      "uninstallDisplayName": "Grusoop",
+      "deleteAppDataOnUninstall": false
+    },
+    "toolsets": {
+      "nsis": "1.2.1"
+    }
   },
   "dependencies": {
     "electron-updater": "6.8.11"

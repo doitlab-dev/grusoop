@@ -8,12 +8,13 @@ import { Divider } from '@astryxdesign/core/Divider';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
-import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type Preset, type Seat } from '../api';
+import { api, DEBATE_DRAFT_KEY, isImageFile, readFileBase64, toUploads, type FromReview, type Preset, type Seat } from '../api';
 import { Shell } from '../components/Shell';
 import { AgentModelPicker, SeatList, labelSeats, seatsReady } from '../components/SeatPicker';
-import { AttachBar, LinkImport } from '../components/Attachments';
+import { AttachBar, LinkImport, MaterialBox } from '../components/Attachments';
+import { DecisionPicker, decisionContext, useDecisions } from '../components/DecisionPicker';
 import { LibraryPicker, useLibrary } from '../components/Library';
-import { useDroppedFiles } from '../drop';
+import { takeStartText, useDroppedFiles } from '../drop';
 import { useApp, usableAgents } from '../state';
 import { PresetBar, presetSeats } from '../components/PresetBar';
 import { TopicRefiner } from '../components/TopicRefiner';
@@ -33,6 +34,8 @@ export function DebateSetup() {
   const [linked, setLinked] = useState<{ name: string; text: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [fromIdeas, setFromIdeas] = useState(false);
+  const [fromReview, setFromReview] = useState<FromReview | null>(null); // 리뷰의 엇갈린 의견을 정하러 온 토론
+  const past = useDecisions();
   const [presetNote, setPresetNote] = useState<string | null>(null);
 
   // 프리셋을 고르면 참가자·라운드·발언 순서·사회자를 한 번에 바꾼다 (지금 쓸 수 없는 AI는 뺀다)
@@ -61,13 +64,21 @@ export function DebateSetup() {
       const raw = sessionStorage.getItem(DEBATE_DRAFT_KEY);
       if (!raw) return;
       sessionStorage.removeItem(DEBATE_DRAFT_KEY);
-      const d = JSON.parse(raw) as { topic: string; context: string; name: string };
+      const d = JSON.parse(raw) as { topic: string; context: string; name: string; rounds?: number; fromReview?: FromReview };
       setTopic(d.topic);
       setLinked([{ name: d.name, text: d.context }]);
-      setFromIdeas(true);
+      if (d.rounds) setRounds(d.rounds);
+      if (d.fromReview) setFromReview(d.fromReview);
+      else setFromIdeas(true);
     } catch {
       // 넘겨받은 내용이 없거나 깨졌으면 빈 화면으로 시작한다
     }
+  }, []);
+
+  // 홈에서 적은 주제
+  useEffect(() => {
+    const t = takeStartText();
+    if (t) setTopic(t);
   }, []);
 
   // 창에 끌어다 놓은 파일: 이미지는 화면 시안으로, 나머지는 참고자료로
@@ -97,7 +108,9 @@ export function DebateSetup() {
     setError(null);
     try {
       // 직접 첨부한 문서를 먼저 두고 자료함 자료는 뒤에 붙인다 (길이 한도에서 잘려도 첨부 문서가 먼저 전달되게)
-      let context = '';
+      // 지난 결정은 길이 한도에서 잘리지 않게 맨 앞에 둔다
+      const decided = decisionContext(past);
+      let context = decided ? `${decided}\n` : '';
       for (const f of files) {
         const { text } = await api.parseFile(f.name, await readFileBase64(f));
         context += `\n## ${f.name}\n${text}\n`;
@@ -113,7 +126,10 @@ export function DebateSetup() {
         order,
         moderator,
         images: await toUploads(images),
+        fromReview,
       });
+      // 프로젝트를 골랐으면 새 토론도 그 프로젝트에 넣는다
+      if (past.project) await api.setRecordProject(id, past.project).catch(() => {});
       go(`debate/${id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -139,26 +155,28 @@ export function DebateSetup() {
           <Banner status="warning" title="토론에 쓸 AI가 없습니다" description="AI 에이전트 화면에서 Claude, Codex, Antigravity, OpenCode 중 하나 이상을 연결하세요." />
         )}
 
+        {fromReview && <Banner status="info" title={`'${fromReview.title}'에서 엇갈린 의견입니다`} description="양쪽 의견을 참고자료로 채워 두었습니다. 토론이 끝나면 결론을 그 리뷰로 가져갈 수 있습니다." />}
         {fromIdeas && <Banner status="info" title="아이데이션에서 고른 아이디어입니다" description="주제와 참고자료(고른 아이디어)를 채워 두었습니다. 필요하면 고친 뒤 토론을 시작하세요." />}
         <VStack gap={2}>
           <TextArea label="토론 주제" value={topic} onChange={setTopic} rows={3} placeholder="예: B2B 고객 요금제를 사용량 기반으로 바꿔야 할까?" />
           <TopicRefiner kind="debate" value={topic} seat={moderator?.agentId ? moderator : seats.find((s) => s.agentId)} onApply={setTopic} />
         </VStack>
 
-        <AttachBar label="참고자료" docs={files} onDocs={setFiles} images={images} onImages={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
-        <LibraryPicker lib={lib} limit={20000} used={linked.reduce((n, d) => n + d.text.length, 0)} />
-
+        <MaterialBox>
+        <AttachBar row label="파일·이미지" docs={files} onDocs={setFiles} images={images} onImages={setImages} seats={[...seats, ...(moderator ? [moderator] : [])]} />
+        <DecisionPicker value={past} />
+        <LibraryPicker lib={lib} limit={20000} used={linked.reduce((n, d) => n + d.text.length, 0) + decisionContext(past).length} />
         <VStack gap={2}>
-          <LinkImport label="참고자료 링크" onImported={(doc) => setLinked((list) => [...list, doc])} />
+          <LinkImport row label="링크" onImported={(doc) => setLinked((list) => [...list, doc])} />
           {linked.length > 0 && (
-            <HStack gap={2} wrap="wrap">
+            <HStack gap={2} wrap="wrap" className="material-body">
               {linked.map((d, i) => (
                 <Token key={i} label={d.name} size="md" onRemove={() => setLinked(linked.filter((_, j) => j !== i))} />
               ))}
             </HStack>
           )}
         </VStack>
-
+        </MaterialBox>
 
         <Divider />
 

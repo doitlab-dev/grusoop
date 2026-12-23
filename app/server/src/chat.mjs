@@ -12,12 +12,14 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { canWrite, runAgent, runWorkspaceAgent, terminalCommand, WORK_TMP, terminalSandboxed } from './agents.mjs';
+import { extractText } from './files.mjs';
 import { openTerminal } from './system.mjs';
 import { summarizeTitle } from './titles.mjs';
 import { chatTerminal, killChatTerminals, startTerminal } from './terminal.mjs';
 import { randomUUID } from 'node:crypto';
 import { broadcast, createSession, emit, revive } from './hub.mjs';
 import { WRITE_RULE, fence } from './promptGuard.mjs';
+import { decidedConflicts, decidedLines } from './reviewExtras.mjs';
 import { deleteHistory, dropLive, getHistory, getSettings, loadImages, loadLive, saveHistory, saveImages, seatAgents, sourceFile } from './store.mjs';
 
 const chats = new Map();
@@ -488,6 +490,10 @@ function save(s) {
 const MAX_FILES = 300;
 const TEXT_EXT = new Set(['.md', '.markdown', '.txt', '.csv', '.json', '.html', '.htm', '.yaml', '.yml', '.xml']);
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+// 글만 꺼내 미리 보여 주는 문서 형식
+const DOC_EXT = new Set(['.docx', '.pptx', '.xlsx', '.hwpx', '.pdf']);
+const MAX_DOC_BYTES = 30 * 1024 * 1024;
+const MAX_PREVIEW_CHARS = 300_000;
 
 // 숨김 파일과 node_modules는 빼고, 4단계 깊이까지 최근에 바뀐 순서로
 async function listFiles(root) {
@@ -524,8 +530,15 @@ export async function chatFile(session, rel) {
   const full = await realpath(path.resolve(root, rel)).catch(() => null);
   const inside = full && path.relative(root, full);
   if (!inside || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) throw new Error('작업 폴더 밖의 파일은 열 수 없습니다.');
-  if (!TEXT_EXT.has(path.extname(full).toLowerCase())) throw new Error('미리 볼 수 없는 파일 형식입니다. 폴더 열기로 확인하세요.');
+  const ext = path.extname(full).toLowerCase();
   const st = await stat(full);
+  if (!st.isFile()) throw new Error('파일을 찾을 수 없습니다.');
+  if (DOC_EXT.has(ext)) {
+    if (st.size > MAX_DOC_BYTES) throw new Error('파일이 너무 커서 미리 볼 수 없습니다.');
+    const text = await extractText(full, await readFile(full));
+    return { path: rel, text: text.length > MAX_PREVIEW_CHARS ? `${text.slice(0, MAX_PREVIEW_CHARS)}\n\n… 문서가 길어 앞부분만 보여 줍니다.` : text, clipped: text.length > MAX_PREVIEW_CHARS };
+  }
+  if (!TEXT_EXT.has(ext)) throw new Error('미리 볼 수 없는 파일 형식입니다. 폴더 열기로 확인하세요.');
   if (st.size > MAX_TEXT_BYTES) throw new Error('파일이 너무 커서 미리 볼 수 없습니다.');
   return { path: rel, text: await readFile(full, 'utf8') };
 }
@@ -613,6 +626,8 @@ export async function startHandoff(review, { itemIds = [], extra = '', seat, mod
     request: review.request ?? '',
     total: review.items.length,
     items: picked.map(brief),
+    itemIds: picked.map((it) => it.id),
+    decided: decidedConflicts(review),
     excluded: review.items.filter((it) => !itemIds.includes(it.id)).map(brief),
     extra: extra.trim(),
     copy: null,
@@ -634,6 +649,23 @@ export async function startHandoff(review, { itemIds = [], extra = '', seat, mod
   handoff.source = `source${ext}`;
   await save(session);
   return session;
+}
+
+// 작업실에서 고친 복사본의 글. 리뷰로 돌려보내 의견을 낸 AI에게 확인받을 때 쓴다.
+export async function handoffResult(session, review) {
+  const h = session.handoff;
+  if (h?.kind !== 'review' || !h.copy) throw new Error('리뷰에서 넘어온 복사본이 없습니다.');
+  if (session.status === 'running') throw new Error('AI가 아직 고치고 있습니다. 끝난 뒤에 확인해 주세요.');
+  if (h.pendingRepack) throw new Error('고친 내용이 아직 파일에 저장되지 않았습니다. 파일을 연 프로그램을 닫고 메시지를 한 번 더 보내 주세요.');
+  const root = await realpath(session.workspace).catch(() => null);
+  const full = root && (await realpath(path.join(root, h.copy.name)).catch(() => null));
+  if (!full || path.dirname(full) !== root || !(await stat(full)).isFile()) throw new Error(`${h.copy.name} 파일을 찾을 수 없습니다. 이름을 바꾸거나 옮겼으면 리뷰 화면에서 파일을 올려 주세요.`);
+  if ((await stat(full)).size > MAX_DOC_BYTES) throw new Error('파일이 너무 커서 확인할 수 없습니다.');
+  const buf = await readFile(full);
+  const text = handoffFormat(h.docName) === 'office' ? await extractText(h.copy.name, buf) : buf.toString('utf8');
+  // 예전에 넘긴 작업에는 의견 id가 없어 내용으로 찾는다
+  const itemIds = h.itemIds ?? review.items.filter((it) => h.items.some((x) => x.text === it.text && x.severity === it.severity)).map((it) => it.id);
+  return { fileName: h.copy.name, text, itemIds, chatId: session.id };
 }
 
 // 복사본을 만들기 전에는 작업 폴더를 바꿀 수 있다
@@ -692,11 +724,15 @@ export async function runHandoff(session, { seat, extra = '' }) {
   const use = seat?.agentId ? seat : session.seat;
   if (!canWrite(use.agentId)) throw new Error('파일을 직접 고칠 수 있는 AI(Claude, Codex)를 고르세요.');
   h.started = true;
+  // 화면은 이 신호로 '수정 맡기기'를 거두고 입력창을 연다. 다시 연결할 때도 마지막 신호가 '시작함'이 되게 한다
+  const notifyHandoff = () => emit(session, { type: 'handoff', handoff: handoffInfo(session), workspace: session.workspace });
+  notifyHandoff();
   const text = [`리뷰 의견 ${h.items.length}건을 반영해 ${h.copy.name}을(를) 고쳐 주세요.`, h.extra ? `추가 요청: ${h.extra}` : ''].filter(Boolean).join('\n');
   try {
     await send(session, { text, seat: use });
   } catch (err) {
     h.started = false;
+    notifyHandoff();
     throw err;
   }
 }
@@ -730,6 +766,7 @@ export function handoffPrompt(session, { compact = false, unpacked = false } = {
     h.request ? `리뷰 목적(작성자의 요청): ${h.request}` : '',
     h.items.length ? `\n이 의견들을 반영하세요.\n${f.wrap('반영할 의견', h.items.map(line).join('\n'))}` : '',
     !compact && h.excluded?.length ? `\n참고만 하고 반영하지 마세요.\n${f.wrap('반영하지 않기로 한 의견', h.excluded.map(line).join('\n'))}` : '',
+    ...decidedLines(h.decided, f),
     h.extra ? `\n[추가 지시]\n${h.extra}` : '',
     '\n규칙:',
     '- 요청과 관계없는 부분은 원문 그대로 두세요.',

@@ -19,6 +19,19 @@ export function offerFiles(files: File[]) {
   return false;
 }
 
+// 홈에서 적은 글과 붙인 파일을 다음에 열 새 토론·리뷰 화면으로 넘긴다
+let pendingText = '';
+export function holdStart(text: string, files: File[]) {
+  pendingText = text;
+  pending = files;
+}
+
+export function takeStartText() {
+  const t = pendingText;
+  pendingText = '';
+  return t;
+}
+
 // 새 토론·리뷰 화면이 끌어다 놓은 파일을 받는다
 export function useDroppedFiles(onFiles: (files: File[]) => void) {
   const latest = useRef(onFiles);

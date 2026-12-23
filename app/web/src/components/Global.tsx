@@ -6,6 +6,7 @@ import { api } from '../api';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import { isMac, offerFiles, QUICK_JUMP_EVENT } from '../drop';
 import { useApp } from '../state';
+import { CliUpdateToast } from './CliUpdates';
 import { UpdateToast } from './Update';
 
 const ACTIONS = [
@@ -133,6 +134,7 @@ export function NoticeStack() {
           </button>
         </div>
       ))}
+      <CliUpdateToast />
       <UpdateToast />
     </div>
   );
