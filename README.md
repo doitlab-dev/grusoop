@@ -18,7 +18,7 @@ Grusoop(그루숲)은 이미 쓰고 있는 AI 코딩 도구들(Claude Code, Code
 [두잇랩 홈페이지](https://doitlab.dev)에서 받습니다.
 
 - **Mac:** Apple 칩(arm64)과 Intel(x64) dmg. Developer ID로 서명·공증되어 있고, 새 버전이 나오면 앱이 알려 주고 스스로 업데이트합니다.
-- **Windows:** [Microsoft Store](https://apps.microsoft.com/detail/9MSPQDDHRG27). 업데이트는 Store가 알아서 합니다.
+- **Windows:** 서명된 설치 파일(x64, ARM). 새 버전이 나오면 앱이 알려 주고 스스로 업데이트합니다. 예전에 Microsoft Store에서 받은 앱은 0.4.5에서 더 업데이트되지 않으니, 홈페이지에서 새로 받아 주세요.
 
 앱을 쓰려면 AI CLI가 하나 이상 설치되어 로그인되어 있어야 합니다. 처음 실행하면 설치된 AI를 찾아 주고, 없으면 설치 방법을 안내합니다. OpenCode는 계정 없이 무료 모델로 써 볼 수 있습니다.
 
