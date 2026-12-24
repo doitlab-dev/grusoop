@@ -5,13 +5,36 @@ import { Dialog } from '@astryxdesign/core/Dialog';
 import { HStack, VStack } from '@astryxdesign/core/Layout';
 import { Heading, Text } from '@astryxdesign/core/Text';
 import { Button } from '@astryxdesign/core/Button';
+import { THEMES } from '../themes';
+import { ThemePreview } from './ThemePanel';
 
 // 이 버전의 안내. 버전을 올리며 새 기능 안내를 바꾸면 이 값도 바꾼다.
-export const WHATS_NEW_VERSION = '0.5.1';
+export const WHATS_NEW_VERSION = '2.0.0';
 
 type Slide = { title: string; body: string; go?: { label: string; path: string }; scene: () => ReactElement };
 
 const NEW_SLIDES: Slide[] = [
+  {
+    title: '새 얼굴로 인사드려요',
+    body: '나무 캐릭터와 함께 로고와 앱 아이콘이 바뀌었습니다. 화면도 새 로고에 맞춰 다듬었습니다.',
+    scene: SceneBrand,
+  },
+  {
+    title: '밝게, 어둡게, 마음에 드는 색으로',
+    body: '차콜 다크 모드가 생겼습니다. 그 밖에도 열 가지 테마를 고를 수 있고, 작업실 터미널의 색도 함께 바뀝니다. 컴퓨터의 밝기 설정을 따라가게 할 수도 있습니다.',
+    go: { label: '테마 고르기', path: 'settings/theme' },
+    scene: SceneThemes,
+  },
+  {
+    title: '끌어서 넓히고, 접어서 집중하기',
+    body: '토론·발굴·작업실·검토의 오른쪽 칸과 왼쪽 메뉴를 끌어서 넓힐 수 있습니다. 검토 화면에서는 문서와 의견을 나란히 놓고 문장과 의견 사이를 바로 오갑니다.',
+    go: { label: '함께 검토하기', path: 'review' },
+    scene: ScenePanes,
+  },
+];
+
+// 0.5.1 안내: 0.5.1을 건너뛰고 온 사람에게만 이어서 보여 준다
+const SLIDES_051: Slide[] = [
   {
     title: '업무 도구 연결이 쉬워졌습니다',
     body: 'Confluence·Jira·Notion마다 무엇을 할 수 있는지와 연결 상태를 보여 주고, 토큰 만드는 순서를 안내합니다. 새 주소로 바뀐 노션 링크를 가져오지 못하던 문제도 고쳤습니다.',
@@ -62,7 +85,7 @@ const SLIDES_050: Slide[] = [
 export function WhatsNew({ seen, onClose, onGo }: { seen?: string; onClose: () => void; onGo: (path: string) => void }) {
   const [i, setI] = useState(0);
   // 창이 떠 있는 동안에는 장수가 바뀌지 않게 처음 값으로 정한다
-  const [slides] = useState(() => (seen === '0.5.0' ? NEW_SLIDES : [...NEW_SLIDES, ...SLIDES_050]));
+  const [slides] = useState(() => (seen === '0.5.1' ? NEW_SLIDES : [...NEW_SLIDES, ...SLIDES_051, ...(seen === '0.5.0' ? [] : SLIDES_050)]));
   const slide = slides[i];
   const last = i === slides.length - 1;
   const Scene = slide.scene;
@@ -125,6 +148,41 @@ function SceneRows({ chips, rows }: { chips?: string[]; rows: Row[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SceneBrand() {
+  return (
+    <div className="sc sc-brand">
+      <img className="brand-mark" src="/grusoop-char.png" width={104} height={104} alt="" />
+      <span className="side-brand">
+        <span className="side-wordmark" />
+      </span>
+    </div>
+  );
+}
+
+function SceneThemes() {
+  return (
+    <div className="sc sc-themes">
+      {['white', 'charcoal', 'forest', 'solarized-light', 'rose-pine-dawn', 'tokyo-night'].map((id, k) => (
+        <span key={id} className="sc-theme" style={{ animationDelay: `${0.1 + k * 0.2}s` }}>
+          <ThemePreview c={THEMES.find((t) => t.id === id)!.c} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ScenePanes() {
+  return (
+    <SceneRows
+      chips={['문서', '리뷰 의견']}
+      rows={[
+        { text: '환불은 고객센터에서 처리한다', sub: '3.2 결제 · 문서에서 색칠된 문장', badge: '의견 1개', tone: 'warn' },
+        { text: '환불 가능 기간을 적어 주세요', sub: '누르면 문서의 그 문장으로 갑니다', badge: '본문에서 보기', tone: 'plain' },
+      ]}
+    />
   );
 }
 

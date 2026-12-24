@@ -19,6 +19,7 @@ const ACTIONS = [
   { id: 'go:settings/agents', label: '설정 · AI 에이전트', path: 'settings/agents' },
   { id: 'go:settings/usage', label: '설정 · 사용량', path: 'settings/usage' },
   { id: 'go:settings/personas', label: '설정 · 관점', path: 'settings/personas' },
+  { id: 'go:settings/theme', label: '설정 · 테마 (밝게·어둡게)', path: 'settings/theme' },
   { id: 'go:settings/integrations', label: '설정 · 업무 도구 연동', path: 'settings/integrations' },
 ];
 

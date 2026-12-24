@@ -44,8 +44,7 @@ export function ConflictPanel({ info, selection, onClear }: { info: ReviewInfo; 
   }
 
   return (
-    <section className="conflicts" aria-label="엇갈린 의견">
-      <h2>엇갈린 의견 {conflicts.length}개</h2>
+    <div className="conflicts">
       {conflicts.map((c) => {
         const on = c.sides.map((s) => s.itemIds.every((id) => selection.picked.has(id)));
         return (
@@ -106,6 +105,6 @@ export function ConflictPanel({ info, selection, onClear }: { info: ReviewInfo; 
           </article>
         );
       })}
-    </section>
+    </div>
   );
 }

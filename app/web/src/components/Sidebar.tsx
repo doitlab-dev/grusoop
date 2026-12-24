@@ -1,5 +1,6 @@
 // 왼쪽 메뉴: 펼치면 메뉴와 지난 기록 목록, 접으면 아이콘 막대
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ResizeHandle, useResizable } from '@astryxdesign/core/Resizable';
 import { MoreMenu } from '@astryxdesign/core/MoreMenu';
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import {
@@ -197,6 +198,7 @@ function HistoryRow({
 export function Sidebar() {
   const { route, history, refreshHistory, go } = useApp();
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const width = useResizable({ defaultSize: 264, minSize: 220, maxSize: 420, autoSaveId: 'grusoop.pane.menu' });
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
@@ -226,7 +228,17 @@ export function Sidebar() {
     return () => window.removeEventListener('grusoop:toggle-sidebar', flip);
   }, []);
 
+  // 버튼으로 접고 펴면 누른 버튼이 사라지므로 대신 나타난 버튼으로 초점을 옮긴다 (단축키로 바꿀 때는 보던 곳에 둔다)
+  const toggleButton = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    toggleButton.current?.focus();
+  }, [collapsed]);
+
   function toggle() {
+    pressed.current = true;
     const next = !collapsed;
     setCollapsed(next);
     try {
@@ -333,7 +345,7 @@ export function Sidebar() {
           <MagnifyingGlassIcon width={20} height={20} aria-hidden="true" />
           <span>이동</span>
         </button>
-        <button type="button" className="rail-item" onClick={toggle} aria-label="메뉴 펼치기">
+        <button ref={toggleButton} type="button" className="rail-item" onClick={toggle} aria-label="메뉴 펼치기">
           <ChevronDoubleRightIcon width={20} height={20} aria-hidden="true" />
           <span>기록</span>
         </button>
@@ -387,13 +399,14 @@ export function Sidebar() {
   };
 
   return (
-    <nav className="side" aria-label="주 메뉴">
+    <>
+    <nav className="side" aria-label="주 메뉴" style={{ '--side-w': `${width.size}px` } as CSSProperties}>
       <div className="side-head">
         <a className="side-brand" href="#/" aria-label="Grusoop 홈">
           <Logo />
-          <img className="side-wordmark" src="/grusoop-wordmark.svg" alt="" />
+          <span className="side-wordmark" aria-hidden="true" />
         </a>
-        <button type="button" className="side-icon-btn" onClick={toggle} aria-label="메뉴 접기" title="메뉴 접기">
+        <button ref={toggleButton} type="button" className="side-icon-btn" onClick={toggle} aria-label="메뉴 접기" title="메뉴 접기">
           <ChevronDoubleLeftIcon width={18} height={18} aria-hidden="true" />
         </button>
       </div>
@@ -531,6 +544,8 @@ export function Sidebar() {
         }}
       />
     </nav>
+    <ResizeHandle className="side-handle" direction="horizontal" hasDivider isAlwaysVisible={false} resizable={width.props} label="왼쪽 메뉴 크기 조절" />
+    </>
   );
 }
 
@@ -564,7 +579,7 @@ function NameInput({ label, initial, onDone }: { label: string; initial: string;
   );
 }
 
-// Grusoop 심볼 (design/brand/grusoop-mark.svg와 같은 파일)
+// 나무 캐릭터 (design/brand/grusoop-character.png를 줄인 것)
 function Logo() {
-  return <img src="/grusoop-mark.svg" width={30} height={30} alt="" />;
+  return <img className="brand-mark" src="/grusoop-char.png" width={34} height={34} alt="" />;
 }

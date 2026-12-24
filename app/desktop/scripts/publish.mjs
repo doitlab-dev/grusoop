@@ -124,7 +124,7 @@ if (!uploaded && !windowsStore) {
 
 // Store 링크만 바꿀 때는 홈페이지에 보이는 버전·날짜·소개 글을 지금 올라가 있는 값 그대로 둔다
 const next = uploaded
-  ? { version, date: new Date().toISOString().slice(0, 10), notes: notes || (latest.version === version ? latest.notes ?? '' : ''), files }
+  ? { version, date: new Date().toLocaleDateString('sv-SE'), notes: notes || (latest.version === version ? latest.notes ?? '' : ''), files }
   : { ...latest, ...(notes ? { notes } : {}), files };
 const out = path.join(here, 'release', 'latest.json');
 mkdirSync(path.dirname(out), { recursive: true });

@@ -28,6 +28,7 @@ import { AttachBar, ImageStrip } from '../components/Attachments';
 import { useDroppedFiles } from '../drop';
 import { downloadPdf } from '../pdf';
 import { copyText, onePagerMarkdown, QnaPanel, summaryText } from '../components/DebateExtras';
+import { SidePane } from '../components/Panes';
 
 type DebateEvent =
   | { type: 'round'; round: number }
@@ -982,6 +983,7 @@ export function DebateRoom({ id }: { id: string }) {
           )}
         </section>
 
+        <SidePane id="debate" label="참가자와 정리">
         <aside className="split-side" aria-label="참가자와 정리">
           <header className="split-head">
             <h2>참가자</h2>
@@ -1007,6 +1009,7 @@ export function DebateRoom({ id }: { id: string }) {
           </p>
           <SoFar base={base} transcript={transcript} summary={summary} />
         </aside>
+        </SidePane>
       </div>
       {shareSource && <ShareDialog isOpen={sharing} onOpenChange={setSharing} source={shareSource} />}
     </Shell>

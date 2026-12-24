@@ -21,8 +21,8 @@ const SHOTS = [
 ];
 
 const brand = path.join(here, '..', '..', '..', 'design', 'brand');
-const svg = (f) => `data:image/svg+xml;base64,${readFileSync(path.join(brand, f)).toString('base64')}`;
-const lockup = `<div style="display:flex;align-items:center;gap:16px"><img src="${svg('grusoop-symbol.svg')}" style="width:60px;height:60px;display:block"><img src="${svg('grusoop-wordmark.svg')}" style="height:38px;display:block"></div>`;
+const png = (f) => `data:image/png;base64,${readFileSync(path.join(brand, f)).toString('base64')}`;
+const lockup = `<div style="display:flex;align-items:center;gap:16px"><img src="${png('grusoop-character.png')}" style="width:64px;height:64px;padding:5px;border-radius:15px;background:#05291d;display:block"><span style="width:212px;height:38px;background:#05291d;-webkit-mask:url(${png('grusoop-word.png')}) no-repeat left center/contain"></span></div>`;
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const page = (img, title, sub) => `<!doctype html><html><head><meta charset="utf-8"><style>
 * { margin: 0; box-sizing: border-box; }

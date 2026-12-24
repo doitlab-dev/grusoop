@@ -12,6 +12,7 @@ import { ChevronDownIcon, DocumentTextIcon, FolderOpenIcon } from '@heroicons/re
 import { api, downloadDocx, REVIEW_DRAFT_KEY, type Handoff, type Seat, type WorkFile } from '../api';
 import { useApp } from '../state';
 import { SafeMarkdown as Markdown } from './SafeMarkdown';
+import { SidePane } from './Panes';
 
 const canPreview = (p: string) => /\.(md|markdown|txt|csv|json|html?|ya?ml|xml|docx|pptx|xlsx|hwpx|pdf)$/i.test(p);
 const isDoc = (p: string) => /\.(md|markdown|txt)$/i.test(p);
@@ -110,6 +111,7 @@ export function WorkFolder({ chatId, workspace, files, seat, review }: { chatId:
       : [];
 
   return (
+    <SidePane id="work" label="작업 폴더 문서" size={520} foldable={false}>
     <aside className="split-side work-pane" aria-label="작업 폴더 문서">
       <header className="split-head">
         <button type="button" className="work-title" aria-expanded={listing} onClick={() => setListing(!listing)} disabled={!files?.length} title={path ?? workspace}>
@@ -125,7 +127,7 @@ export function WorkFolder({ chatId, workspace, files, seat, review }: { chatId:
       </header>
       {note && (
         <Text type="supporting" color="secondary">
-          <span style={note.ok ? { overflowWrap: 'anywhere' } : { color: 'var(--color-text-danger, #B42318)' }}>{note.text}</span>
+          <span style={note.ok ? { overflowWrap: 'anywhere' } : { color: 'var(--g-red)' }}>{note.text}</span>
         </Text>
       )}
       {listing && files ? (
@@ -182,5 +184,6 @@ export function WorkFolder({ chatId, workspace, files, seat, review }: { chatId:
         </div>
       )}
     </aside>
+    </SidePane>
   );
 }

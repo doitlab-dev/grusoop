@@ -166,6 +166,7 @@ export function Home() {
     <Shell title="홈" bare>
       <div className="home">
         <div className="home-main">
+          <img className="brand-mark home-mark" src="/grusoop-char.png" width={96} height={96} alt="" />
           <h1>무엇을 함께 논의할까요?</h1>
           {agents && !usable.length ? (
             <Banner

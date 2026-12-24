@@ -42,6 +42,7 @@ import {
   PlusIcon,
   PuzzlePieceIcon,
   SparklesIcon,
+  SwatchIcon,
   UserGroupIcon,
   UserIcon,
 } from '@heroicons/react/24/outline';
@@ -54,6 +55,7 @@ import type { PanelId } from '../settings';
 import { LoginDialog } from './LoginDialog';
 import { CliUpdateSettings } from './CliUpdates';
 import { IntegrationsPanel } from './Integrations';
+import { ThemePanel } from './ThemePanel';
 import { useUpdateCheck } from './Update';
 
 
@@ -93,7 +95,10 @@ const PANEL_GROUPS: { label: string; panels: PanelConfig[] }[] = [
   },
   {
     label: '앱',
-    panels: [{ id: 'app', label: '알림·업데이트', description: '알림을 받는 방식, 앱 업데이트, 단축키, 기록이 저장되는 곳입니다.', icon: BellIcon }],
+    panels: [
+      { id: 'theme', label: '테마', description: '앱 전체의 색을 고릅니다. 작업실 터미널의 색도 함께 바뀝니다.', icon: SwatchIcon },
+      { id: 'app', label: '알림·업데이트', description: '알림을 받는 방식, 앱 업데이트, 단축키, 기록이 저장되는 곳입니다.', icon: BellIcon },
+    ],
   },
 ];
 
@@ -121,6 +126,7 @@ const SEARCHABLE: { title: string; description: string; panel: PanelId; icon: Ic
   { title: '리뷰 요청 템플릿', description: '저장한 템플릿 지우기', panel: 'templates', icon: DocumentDuplicateIcon },
   { title: 'Confluence · Jira', description: 'API 토큰 만드는 법, 연결 확인', panel: 'integrations', icon: PuzzlePieceIcon, keywords: 'atlassian 주소 이메일 티켓 컨플루언스 지라 위키' },
   { title: 'Notion', description: '토큰 만드는 법, 페이지에 연결 추가, 연결 확인', panel: 'integrations', icon: PuzzlePieceIcon, keywords: '노션 통합 connections' },
+  { title: '테마', description: '밝은 화면, 어두운 화면, 색 고르기', panel: 'theme', icon: SwatchIcon, keywords: '다크 모드 dark light 화이트 차콜 색상 배경 시스템 theme' },
   { title: '데스크톱 알림', description: '토론이 끝나거나 의견을 고를 차례에 알림', panel: 'app', icon: BellIcon, keywords: 'dock 배지' },
   { title: '단축키', description: '빠른 이동 ⌘K, 설정 열기 ⌘,', panel: 'app', icon: CommandLineIcon },
   { title: '업데이트 확인', description: '지금 버전과 새 버전 확인', panel: 'app', icon: ArrowPathIcon, keywords: '버전 version update 최신' },
@@ -280,9 +286,9 @@ export function AgentRow({ agent }: { agent: Agent }) {
         <>
           {lines}
           {message ? (
-            <span style={{ display: 'block', color: message.ok ? 'var(--color-text-success, #1F7A45)' : 'var(--color-text-danger, #B42318)' }}>{message.text}</span>
+            <span style={{ display: 'block', color: message.ok ? 'var(--g-green)' : 'var(--g-red)' }}>{message.text}</span>
           ) : (
-            agent.status === 'error' && agent.lastError && <span style={{ display: 'block', color: 'var(--color-text-danger, #B42318)' }}>{agent.lastError}</span>
+            agent.status === 'error' && agent.lastError && <span style={{ display: 'block', color: 'var(--g-red)' }}>{agent.lastError}</span>
           )}
         </>
       }
@@ -424,7 +430,7 @@ export function InstallRow({ agent }: { agent: Agent }) {
           <span className="mono">{agent.cmd}</span>
           {agent.id === 'opencode' && ' · 계정 없이 무료 모델로 토론에 참여할 수 있습니다'}
           {agent.experimental && ' · 실험적 지원'}
-          {state === 'error' && <span style={{ display: 'block', color: 'var(--color-text-danger, #B42318)' }}>{error}</span>}
+          {state === 'error' && <span style={{ display: 'block', color: 'var(--g-red)' }}>{error}</span>}
         </>
       }
       control={
@@ -978,6 +984,8 @@ function PanelBody({ panel }: { panel: PanelId }) {
       return <TemplatesPanel />;
     case 'integrations':
       return <IntegrationsPanel />;
+    case 'theme':
+      return <ThemePanel />;
     case 'app':
       return <AppPanel />;
   }

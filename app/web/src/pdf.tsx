@@ -25,6 +25,7 @@ export function pdfHtml(title: string, markdown: string) {
 <style>${pageCss()}</style>
 <style>
 @page { size: A4; margin: 18mm 16mm; }
+html { color-scheme: light !important; }
 html, body { background: #ffffff !important; }
 body { margin: 0; font-family: -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif; font-size: 11pt; line-height: 1.7; color: #18181b; }
 .pdf-title { font-size: 20pt; font-weight: 700; margin: 0 0 4mm; }

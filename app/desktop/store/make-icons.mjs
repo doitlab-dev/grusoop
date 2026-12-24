@@ -1,4 +1,4 @@
-// 새 아이콘·로고(design/brand/grusoop-app-icon.svg, grusoop-symbol.svg)로 앱 아이콘과 Store 이미지를 다시 만든다.
+// 나무 캐릭터(design/brand/grusoop-character.png)와 워드마크(grusoop-word.png)로 앱 아이콘과 Store 이미지를 다시 만든다.
 //   cd app/desktop && npx electron store/make-icons.mjs
 // - build/icon.png (Mac·Windows 앱 아이콘 1024), build/appx/*.png (Windows 타일, 투명 배경)
 // - store/logos/*.png (Partner Center Store 로고: 타일 3종, 박스·포스터 아트)
@@ -9,28 +9,32 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const brand = path.join(here, '..', '..', '..', 'design', 'brand');
-const data = (f) => `data:image/svg+xml;base64,${readFileSync(path.join(brand, f)).toString('base64')}`;
-const ICON = data('grusoop-app-icon.svg');
-const SYMBOL = data('grusoop-symbol.svg');
-const WORD = data('grusoop-wordmark.svg');
+const data = (f) => `data:image/png;base64,${readFileSync(path.join(brand, f)).toString('base64')}`;
+const SYMBOL = data('grusoop-character.png');
+const WORD = data('grusoop-word.png');
+// 앱 아이콘 바탕은 가이드의 포레스트(#05291d)보다 밝은 초록이다. 어두운 Dock·작업 표시줄에서 묻히지 않게 (2026-12-24 결정)
+const ICON = `data:image/svg+xml;base64,${Buffer.from(
+  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 360 360"><rect width="360" height="360" rx="79" fill="#2f7d57"/><image xlink:href="${SYMBOL}" x="22" y="22" width="316" height="316"/></svg>`,
+).toString('base64')}`;
 
 const page = (w, h, body, bg = 'transparent') => `<!doctype html><html><head><meta charset="utf-8"><style>
 * { margin: 0; } html, body { width: ${w}px; height: ${h}px; overflow: hidden; background: ${bg}; }
 body { display: flex; align-items: center; justify-content: center; font-family: 'Apple SD Gothic Neo', sans-serif; }
 </style></head><body>${body}</body></html>`;
 const img = (src, size) => `<img src="${src}" style="width:${size}px;height:${size}px;display:block">`;
-const ART_BG = (w, h) =>
-  `radial-gradient(${w}px ${h * 0.7}px at 20% 0%, #f3fbe6 0%, transparent 65%), radial-gradient(${w}px ${h * 0.8}px at 100% 100%, #d5eedd 0%, transparent 60%), #eaf5ec`;
+const ART_BG = () =>
+  '#05291d';
 const lockup = (w, tagline) => {
   const s = Math.round(w * 0.2);
   return `<div style="display:flex;flex-direction:column;align-items:center">
   <div style="display:flex;align-items:center;gap:${Math.round(s * 0.28)}px">${img(SYMBOL, s)}<img src="${WORD}" style="height:${Math.round(s * 0.62)}px;display:block"></div>
-  ${tagline ? `<p style="margin-top:${Math.round(w * 0.06)}px;font-size:${Math.round(w * 0.05)}px;font-weight:700;letter-spacing:-1px;text-align:center;line-height:1.4;color:#3d6b50">${tagline}</p>` : ''}</div>`;
+  ${tagline ? `<p style="margin-top:${Math.round(w * 0.06)}px;font-size:${Math.round(w * 0.05)}px;font-weight:700;letter-spacing:-1px;text-align:center;line-height:1.4;color:#fef3e3">${tagline}</p>` : ''}</div>`;
 };
 
 const build = path.join(here, '..', 'build');
 const JOBS = [
   [path.join(build, 'icon.png'), 1024, 1024, page(1024, 1024, img(ICON, 1024))],
+  [path.join(here, '..', '..', 'web', 'public', 'grusoop-favicon.png'), 64, 64, page(64, 64, img(ICON, 64))],
   // Windows 타일: 작은 것은 여백 없는 심볼이 더 또렷하다
   [path.join(build, 'appx', 'Square44x44Logo.png'), 44, 44, page(44, 44, img(SYMBOL, 44))],
   [path.join(build, 'appx', 'StoreLogo.png'), 50, 50, page(50, 50, img(SYMBOL, 50))],

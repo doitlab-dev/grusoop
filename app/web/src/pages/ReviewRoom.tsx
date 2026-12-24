@@ -40,6 +40,7 @@ import { ImageStrip } from '../components/Attachments';
 import { useApp, usableAgents } from '../state';
 import { chooseFolder, readFileBase64, seatTag, viewFor, type AgentView } from '../api';
 import { ChatBubbleOvalLeftEllipsisIcon, CommandLineIcon } from '@heroicons/react/24/outline';
+import { BottomPane, SidePane } from '../components/Panes';
 
 const SEVERITY_ORDER = { 중요: 0, 보통: 1, 제안: 2 } as const;
 const MAX_EDITORS = 3;
@@ -119,6 +120,8 @@ export function ReviewRoom({ id }: { id: string }) {
   const [missing, setMissing] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [view, setView] = useState('doc');
+  const [notesEl, setNotesEl] = useState<HTMLElement | null>(null); // 의견 카드를 놓을 오른쪽 칸
+  const expandNotes = useRef<(() => void) | null>(null); // 그 칸이 접혀 있으면 펼친다
   const [filter, setFilter] = useState('all');
   const [extra, setExtra] = useState('');
   const [editors, setEditors] = useState<Seat[]>([]);
@@ -250,6 +253,7 @@ export function ReviewRoom({ id }: { id: string }) {
   const sim = simOnly || simOpen;
   const reviewing = status === 'reviewing' || status === 'interrupted';
   const selectingNow = status === 'selecting' || (status === 'done' && reselect) || (status === 'revising' && !latest);
+  const picking = !sim && !reviewing && status !== 'choosing' && (!shown || selectingNow); // 의견을 고르는 화면인지
   const selection: ItemSelection = {
     picked,
     isDisabled: !(status === 'selecting' || (status === 'done' && reselect)),
@@ -410,6 +414,8 @@ export function ReviewRoom({ id }: { id: string }) {
       }
     >
       <div className="review">
+       <div className="split">
+       <div className="split-main review-main">
        <div className="review-scroll">
         <div className="review-body">
         <VStack gap={2}>
@@ -622,8 +628,7 @@ export function ReviewRoom({ id }: { id: string }) {
             )}
 
             {info.conflictError && !reviewing && <Banner status="error" title="엇갈린 의견을 찾지 못했습니다" description={info.conflictError} />}
-            {!reviewing && Boolean(info.conflicts?.length) && <ConflictPanel info={info} selection={selection} onClear={(c) => act(() => api.decideConflict(id, c.id, ''))} />}
-            {!reviewing && items.length > 0 && !filtered.length && (
+            {!reviewing && view !== 'doc' && items.length > 0 && !filtered.length && (
               <Text color="secondary" justify="center">
                 조건에 맞는 의견이 없습니다.
               </Text>
@@ -656,6 +661,8 @@ export function ReviewRoom({ id }: { id: string }) {
                   name={info.docName}
                   text={info.docText}
                   items={shownItems}
+                  notesEl={notesEl}
+                  onShowNotes={() => expandNotes.current?.()}
                   renderItem={(it) => <ReviewItemCard item={it} reviewer={info.reviewers.find((x) => x.key === it.reviewer)} showSeverity selection={selection} skip={skip} notes={notes} />}
                 />
               </>
@@ -722,7 +729,26 @@ export function ReviewRoom({ id }: { id: string }) {
         )}
        </div>
        </div>
-       {!sim && !reviewing && status !== 'choosing' && (!shown || selectingNow) && (
+       {picking && Boolean(info.conflicts?.length) && (
+         <BottomPane id="conflicts" title={`엇갈린 의견 ${info.conflicts!.length}개`}>
+           <ConflictPanel info={info} selection={selection} onClear={(c) => act(() => api.decideConflict(id, c.id, ''))} />
+         </BottomPane>
+       )}
+       </div>
+       {picking && view === 'doc' && items.length > 0 && (
+         <SidePane id="review" label="리뷰 의견" size={400} expandRef={expandNotes}>
+           <aside className="split-side" aria-label="리뷰 의견">
+             <header className="split-head">
+               <h2>리뷰 의견</h2>
+               <span className="split-note">{picked.size}개 선택</span>
+             </header>
+             {!filtered.length && <p className="split-note">조건에 맞는 의견이 없습니다.</p>}
+             <div ref={setNotesEl} />
+           </aside>
+         </SidePane>
+       )}
+       </div>
+       {picking && (
          <div className="review-bar">
            {options && (
              <div className="review-options">

@@ -13,7 +13,7 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Banner } from '@astryxdesign/core/Banner';
 import { api, withToken, type Agent } from '../api';
 import { useApp } from '../state';
-import { LIGHT_THEME } from '../termTheme';
+import { onThemeChange, termTheme } from '../themes';
 
 type State = 'running' | 'checking' | 'done' | 'failed';
 
@@ -38,7 +38,8 @@ export function LoginDialog({ agent, onClose }: { agent: Agent; onClose: () => v
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const xterm = new Terminal({ fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace", fontSize: 12, lineHeight: 1.2, cursorBlink: true, theme: LIGHT_THEME });
+    const xterm = new Terminal({ fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace", fontSize: 12, lineHeight: 1.2, cursorBlink: true, minimumContrastRatio: 4.5, theme: termTheme() });
+    const offTheme = onThemeChange(() => (xterm.options.theme = termTheme()));
     const fit = new FitAddon();
     xterm.loadAddon(fit);
     xterm.open(el);
@@ -102,6 +103,7 @@ export function LoginDialog({ agent, onClose }: { agent: Agent; onClose: () => v
       source?.close();
       if (termId.current) api.killTerm(termId.current).catch(() => {});
       termId.current = null;
+      offTheme();
       xterm.dispose();
     };
   }, [agent.id, run, refreshAgents, resetModels]);

@@ -60,6 +60,8 @@ cd ../desktop && npm install && npm start
 
 Claude, Claude Code, Codex, ChatGPT, Gemini, Antigravity, OpenCode를 비롯해 이 저장소에 나오는 AI 서비스 이름과 로고(`design/agent-icons/`, `app/web/public/agent-icons/`)는 각 회사의 상표입니다. Grusoop은 이들 회사와 제휴하거나 보증을 받은 제품이 아니며, 이름과 로고는 어떤 AI 도구와 연결되는지 보여 주는 용도로만 씁니다. 이 로고들은 아래 MIT 라이선스에 포함되지 않습니다.
 
+화면 테마 중 Catppuccin, GitHub, Gruvbox, Rosé Pine, Solarized, Tokyo Night, VS Code Light+는 같은 이름의 공개 테마에서 색을 빌려 그루숲 화면에 맞게 조정한 것입니다. 원래 테마를 만든 분들과는 관련이 없습니다.
+
 ## 라이선스
 
 [MIT](LICENSE) © Doitlab

@@ -20,6 +20,7 @@ import { LibraryPicker, useLibrary } from '../components/Library';
 import { PresetBar } from '../components/PresetBar';
 import { defaultPicks, MAX_SEATS, savePicks, toSeats } from '../ideaSeats';
 import { useApp, usableAgents } from '../state';
+import { SidePane } from '../components/Panes';
 
 const SUGGESTIONS = ['이번 팀 회식 뭐 하지?', '동아리 이름 같이 지어 줘', '주말에 아이랑 갈 만한 곳', '동네 카페 단골 늘릴 방법'];
 
@@ -467,6 +468,7 @@ function IdeaPanel({ info, wrap, isLatest, onCollect }: { info: IdeationInfo; wr
   }
 
   return (
+    <SidePane id="ideation" label="모인 아이디어">
     <aside className="split-side" aria-label="모인 아이디어">
       <header className="split-head">
         <h2>{isLatest || !wrap ? '모인 아이디어' : '앞서 모은 아이디어'}</h2>
@@ -516,6 +518,7 @@ function IdeaPanel({ info, wrap, isLatest, onCollect }: { info: IdeationInfo; wr
         </div>
       )}
     </aside>
+    </SidePane>
   );
 }
 

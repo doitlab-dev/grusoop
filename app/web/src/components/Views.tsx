@@ -321,10 +321,10 @@ export function DiffView({ original, revised, extra }: { original: string; revis
       )}
       <HStack gap={4}>
         <Text type="supporting" color="secondary">
-          <ins style={{ textDecorationColor: '#2f8f5b', background: '#e3f4e8', color: '#14532d' }}>추가</ins> 밑줄
+          <ins style={{ textDecorationColor: 'var(--g-green)', background: 'var(--g-green-bg)', color: 'var(--g-green)' }}>추가</ins> 밑줄
         </Text>
         <Text type="supporting" color="secondary">
-          <del style={{ background: '#fcebea', color: '#8f1d1d' }}>삭제</del> 취소선
+          <del style={{ background: 'var(--g-red-bg)', color: 'var(--g-red)' }}>삭제</del> 취소선
         </Text>
       </HStack>
     </VStack>

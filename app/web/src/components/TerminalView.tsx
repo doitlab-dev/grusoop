@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { ReactNode } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { api, modelLabel, withToken, type Seat } from '../api';
-import { LIGHT_THEME } from '../termTheme';
+import { onThemeChange, termTheme } from '../themes';
 
 type State = { kind: 'starting' } | { kind: 'running' } | { kind: 'exited'; code: number; idle?: boolean } | { kind: 'error'; message: string };
 
@@ -40,8 +40,9 @@ export function TerminalView({
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
-      theme: LIGHT_THEME,
+      minimumContrastRatio: 4.5, theme: termTheme(),
     });
+    const offTheme = onThemeChange(() => (xterm.options.theme = termTheme()));
     const fit = new FitAddon();
     xterm.loadAddon(fit);
     xterm.open(el);
@@ -103,6 +104,7 @@ export function TerminalView({
       resize.disconnect();
       input.dispose();
       source?.close();
+      offTheme();
       xterm.dispose();
     };
   }, [chatId, restart]);

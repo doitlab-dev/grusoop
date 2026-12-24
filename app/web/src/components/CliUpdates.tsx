@@ -150,7 +150,7 @@ export function CliUpdateSettings() {
             description={
               <>
                 {x.available ? `${x.installed} → ${x.latest}` : !x.latest ? x.installed : x.latest === x.installed ? `${x.installed} · 최신 버전입니다` : `${x.installed} · 이 설치 방식으로 받을 수 있는 최신 버전입니다`}
-                {error && <span style={{ display: 'block', color: 'var(--color-text-danger, #B42318)' }}>{error}</span>}
+                {error && <span style={{ display: 'block', color: 'var(--g-red)' }}>{error}</span>}
               </>
             }
             control={x.available || busy.has(x.id) || x.updating ? <Button label="업데이트" variant="secondary" size="sm" isLoading={busy.has(x.id) || x.updating} onClick={() => void update([x.id])} /> : undefined}

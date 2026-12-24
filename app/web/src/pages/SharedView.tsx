@@ -18,7 +18,7 @@ function Frame({ title, crumb, children }: { title: string; crumb?: string; chil
     <div className="shell">
       <div className="main">
         <header className="topbar">
-          <img src="/grusoop-mark.svg" width={26} height={26} alt="Grusoop" />
+          <img className="brand-mark" src="/grusoop-char.png" width={30} height={30} alt="Grusoop" />
           <Text type="large" weight="semibold" maxLines={1} hasTruncateTooltip style={{ minWidth: 0, flex: '0 1 auto' }}>
             {title}
           </Text>

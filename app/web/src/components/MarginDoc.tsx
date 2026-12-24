@@ -1,7 +1,8 @@
-// 리뷰 의견을 문서 옆 여백에 단다. 문서를 제목마다 나누고, 의견을 그 섹션 옆에 놓는다.
+// 가운데에 문서를, 오른쪽 칸(notesEl)에 의견을 문서 순서대로 놓는다. '본문에서 보기'를 누르면 그 문장으로, 색칠한 문장이나 '의견 n개'를 누르면 그 의견으로 간다.
 // 의견이 가리키는 문장(quote)이 문서에 있으면 색칠한다. 문서 글은 건드리지 않고 CSS Custom Highlight로 칠한다.
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ReviewItem } from '../api';
+import { createPortal } from 'react-dom';
 import { SafeMarkdown as Markdown } from './SafeMarkdown';
 
 interface Section {
@@ -70,6 +71,7 @@ function rangeOf(root: Element, quote: string): Range | null {
   const at: { node: Text; offset: number }[] = [];
   let all = '';
   for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    if (n.parentElement?.closest('.section-notes')) continue; // '의견 n개' 버튼은 문서 글이 아니다
     for (let i = 0; i < n.data.length; i++) {
       const c = n.data[i];
       if (NOISE.test(c)) continue;
@@ -90,12 +92,16 @@ function rangeOf(root: Element, quote: string): Range | null {
 
 const PAINT = { 중요: 'review-important', 보통: 'review-normal', 제안: 'review-suggest' } as const;
 const ACTIVE = 'review-active';
+const smooth = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
-export function MarginDoc({ name, text, items, renderItem }: { name: string; text: string; items: ReviewItem[]; renderItem: (it: ReviewItem) => ReactNode }) {
-  const id = useId();
+export function MarginDoc({ name, text, items, renderItem, notesEl, onShowNotes }: { name: string; text: string; items: ReviewItem[]; renderItem: (it: ReviewItem) => ReactNode; notesEl: HTMLElement | null; onShowNotes: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const ranges = useRef(new Map<string, Range>());
-  const [active, setActive] = useState<string | null>(null);
+  // 마우스·초점이 머무는 의견과, 눌러서 고른 의견. 고른 것은 다른 곳을 누를 때까지 남는다
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const wanted = hovered ?? pinned;
+  const active = items.some((it) => it.id === wanted) ? wanted : null; // 거르기로 빠진 의견은 강조하지 않는다
   // Word·엑셀 등에서 꺼낸 글은 '## 시트 1' 같은 제목이 있어도 줄바꿈이 살아 있어야 한다
   const markdown = /\.(md|markdown)$/i.test(name) || (!/\.(docx|pptx|xlsx|hwpx|pdf|txt|csv)$/i.test(name) && /^#{1,3} \S/m.test(text));
   const sections = useMemo(() => splitDoc(text, markdown), [text, markdown]);
@@ -137,36 +143,80 @@ export function MarginDoc({ name, text, items, renderItem }: { name: string; tex
     h.priority = 1;
     CSS.highlights.set(ACTIVE, h);
     return () => void CSS.highlights.delete(ACTIVE);
-  }, [active]);
+  }, [active, placed]);
 
-  const notes = (list: ReviewItem[] = []) =>
+  // 의견이 가리키는 문장을 가운데로 보이게 한다. 문장을 못 찾았으면 그 섹션으로 간다.
+  // 섹션 하나가 여러 화면만큼 길 수 있어서, 요소가 아니라 문장이 그려진 자리로 간다.
+  function toText(id: string, at: number) {
+    const section = box.current?.querySelector<HTMLElement>(`[data-section="${at}"]`);
+    const scroller = box.current?.closest('.review-scroll');
+    const rect = ranges.current.get(id)?.getBoundingClientRect();
+    if (rect?.height && scroller) {
+      const view = scroller.getBoundingClientRect();
+      scroller.scrollBy({ top: rect.top - view.top - (view.height - rect.height) / 2, behavior: smooth() });
+    } else section?.scrollIntoView({ block: 'start', behavior: smooth() });
+    section?.focus({ preventScroll: true });
+    setPinned(id);
+  }
+
+  // 의견 칸이 접혀 있으면 펼치고 그 의견을 보여 준다
+  function toNote(id: string, focus = false) {
+    onShowNotes();
+    setPinned(id);
+    requestAnimationFrame(() => {
+      const note = notesEl?.querySelector<HTMLElement>(`[data-note="${CSS.escape(id)}"]`);
+      note?.scrollIntoView({ block: 'center', behavior: smooth() });
+      if (focus) note?.focus({ preventScroll: true });
+    });
+  }
+
+  // 누른 자리의 색칠한 문장을 찾는다. 글을 끌어 고르는 중이면 그대로 둔다
+  function onDocClick(e: MouseEvent) {
+    if (!window.getSelection()?.isCollapsed) return;
+    for (const [id, r] of ranges.current) {
+      if ([...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)) return toNote(id);
+    }
+    setPinned(null);
+  }
+
+  const notes = (list: ReviewItem[] = [], at = -1) =>
     list.map((it) => (
-      <div key={it.id} className="margin-note" onMouseEnter={() => setActive(it.id)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(it.id)} onBlur={() => setActive(null)}>
+      <div key={it.id} className={active === it.id ? 'margin-note on' : 'margin-note'} data-note={it.id} tabIndex={-1} onMouseEnter={() => setHovered(it.id)} onMouseLeave={(e) => !e.currentTarget.contains(document.activeElement) && setHovered(null)} onFocus={() => setHovered(it.id)} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setHovered(null)}>
         {renderItem(it)}
+        {at >= 0 && (
+          <button type="button" className="note-jump" onClick={() => toText(it.id, at)}>
+            본문에서 보기
+          </button>
+        )}
       </div>
     ));
-  const loose = placed.get(-1);
+  const order = [-1, ...sections.map((_, i) => i)].filter((at) => placed.has(at));
 
   return (
-    <div className="margin-doc" ref={box}>
-      {loose && (
-        <section className="margin-row" aria-labelledby={`${id}-all`}>
-          <div className="margin-text">
-            <h3 id={`${id}-all`}>문서 전체</h3>
-            <p className="split-note">한 곳을 가리키지 않거나 자리를 찾지 못한 의견입니다.</p>
-          </div>
-          <div className="margin-notes">{notes(loose)}</div>
-        </section>
-      )}
-      {sections.map((s, i) => (
-        <section key={i} className="margin-row">
-          <div className="margin-text" data-section={i}>
+    <>
+      <div className="margin-doc" ref={box} onClick={(e) => onDocClick(e.nativeEvent)}>
+        {sections.map((s, i) => (
+          <section key={i} className="margin-text" data-section={i} tabIndex={-1}>
             {s.heading && <h3>{s.heading.replace(/\*\*/g, '')}</h3>}
+            {placed.has(i) && (
+              <button type="button" className="section-notes" onClick={(e) => (e.stopPropagation(), toNote(placed.get(i)![0].id, true))}>
+                의견 {placed.get(i)!.length}개
+              </button>
+            )}
             {s.body.trim() && (markdown ? <Markdown>{s.body}</Markdown> : <div className="margin-plain">{s.body.trim().replace(/\n{3,}/g, '\n\n')}</div>)}
-          </div>
-          <div className="margin-notes">{notes(placed.get(i))}</div>
-        </section>
-      ))}
-    </div>
+          </section>
+        ))}
+      </div>
+      {notesEl &&
+        createPortal(
+          order.map((at) => (
+            <section key={at} className="margin-notes">
+              <h3>{at < 0 ? '문서 전체' : sections[at].heading.replace(/\*\*/g, '') || '첫머리'}</h3>
+              {notes(placed.get(at), at)}
+            </section>
+          )),
+          notesEl,
+        )}
+    </>
   );
 }
